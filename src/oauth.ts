@@ -57,7 +57,7 @@ export function loadToken(): TokenSet | null {
   }
   let stored: TokenSet | null = null;
   try {
-    if (existsSync(config.tokenFile)) {
+    if (config.tokenFile && existsSync(config.tokenFile)) {
       stored = JSON.parse(readFileSync(config.tokenFile, "utf8")) as TokenSet;
     }
   } catch {
@@ -87,13 +87,17 @@ export function saveToken(token: TokenSet): void {
     expires_at: expiresAt,
     obtained_at: token.obtained_at || new Date().toISOString(),
   };
-  writeFileSync(config.tokenFile, JSON.stringify(memoryToken, null, 2), "utf8");
+  if (!config.tokenFile) return;
+  writeFileSync(config.tokenFile, JSON.stringify(memoryToken, null, 2), {
+    encoding: "utf8",
+    mode: 0o600,
+  });
 }
 
 export function clearToken(): void {
   memoryToken = null;
   envTokenChecked = true; // Logout must not immediately re-import environment tokens.
-  if (existsSync(config.tokenFile)) {
+  if (config.tokenFile && existsSync(config.tokenFile)) {
     unlinkSync(config.tokenFile);
   }
 }

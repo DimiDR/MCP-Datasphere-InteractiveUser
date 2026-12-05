@@ -11,7 +11,7 @@ There is no MCP tool per CLI command (no `spaces_list`, no `objects_views_create
 
 ## Shared Interactive token
 
-1. Call `login_interactive` (browser OAuth, stores `.token.json`).
+1. Call `login_interactive` (browser OAuth, stores the token in `DSP_TOKEN_FILE` / `.token.json`).
 2. CLI tools refresh that token and write a **temporary** secrets file (`tenantUrl` + `access_token` + client fields).
 3. The runner validates permissions, command and target Space before authentication, then spawns `node …/terminal.js` with normalized argv and injected `--host` and `--secrets-file`. Only authorized object deletions receive `--force`.
 4. The temp file is deleted afterward.

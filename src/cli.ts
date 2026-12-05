@@ -179,7 +179,10 @@ async function writeSecretsFile(): Promise<{ path: string; cleanup: () => void }
   };
   if (token.refresh_token) secrets.refresh_token = token.refresh_token;
 
-  writeFileSync(path, JSON.stringify(secrets, null, 2), "utf8");
+  writeFileSync(path, JSON.stringify(secrets, null, 2), {
+    encoding: "utf8",
+    mode: 0o600,
+  });
 
   return {
     path,

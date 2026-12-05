@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 /**
- * Standalone CLI login (outside MCP) — useful to obtain .token.json before Cursor.
+ * Standalone CLI login (outside MCP) — useful to obtain a token before Cursor.
  * Usage: npm run login
  * Optional: LOGIN_TIMEOUT_SECONDS=900 npm run login
+ * Token path: DSP_TOKEN_FILE (default <root>/.token.json; "none" = memory only).
  */
-import { readFileSync, existsSync } from "node:fs";
-import { loginInteractive, authStatus } from "./oauth.js";
-import { config } from "./config.js";
+import { loginInteractive, authStatus, loadToken } from "./oauth.js";
 
 const timeoutSeconds = Number(process.env.LOGIN_TIMEOUT_SECONDS || "900");
 const result = await loginInteractive({
@@ -14,9 +13,9 @@ const result = await loginInteractive({
   timeoutMs: Math.max(30, timeoutSeconds) * 1000,
 });
 let identity = null;
-if (existsSync(config.tokenFile)) {
+const token = loadToken();
+if (token?.access_token) {
   try {
-    const token = JSON.parse(readFileSync(config.tokenFile, "utf8"));
     const payload = JSON.parse(
       Buffer.from(token.access_token.split(".")[1], "base64url").toString("utf8"),
     );

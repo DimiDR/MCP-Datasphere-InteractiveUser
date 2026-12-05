@@ -20,7 +20,7 @@ Copy **Client ID**, **Client Secret**, **Authorization URL**, and **Token URL** 
 2. Browser opens the authorize URL.
 3. User completes IdP / SSO login.
 4. Redirect to `DSP_OAUTH_REDIRECT_URI` with `?code=…`.
-5. Server exchanges code for tokens; stores `.token.json`.
+5. Server exchanges code for tokens; stores them in `DSP_TOKEN_FILE` (default `.token.json`).
 
 ## Common issues
 
@@ -50,15 +50,29 @@ the MCP. The access token must belong to the configured tenant; the refresh toke
 must belong to the configured OAuth client. No browser callback is needed for
 token import or refresh.
 
-On first use, changed environment tokens replace `.token.json`. A hash identifies
-the imported pair so subsequent restarts retain refreshed tokens rather than
-re-importing an old, possibly rotated refresh token. Remove environment tokens
+On first use, changed environment tokens replace the configured token file. A hash
+identifies the imported pair so subsequent restarts retain refreshed tokens rather
+than re-importing an old, possibly rotated refresh token. Remove environment tokens
 when switching back to browser login. Logout suppresses re-import for the current
 process; restarting with environment tokens still configured can import them again.
 
 JWT expiry is read from `exp` with a 60-second safety margin; this is not signature
 validation. For opaque tokens, set `DSP_ACCESS_TOKEN_EXPIRES_AT` to an ISO date-time.
-Unknown expiry is treated as expired and requires a refresh token. Tokens and
-`.token.json` are secrets and must not be committed or shared.
+Unknown expiry is treated as expired and requires a refresh token. Tokens and the
+token file are secrets and must not be committed or shared.
 
-Tokens are stored in `.token.json` (gitignored). Access tokens are short-lived; refresh tokens are used automatically when present.
+### Token file path
+
+By default tokens are stored in `.token.json` (gitignored) under the install root.
+Override with `DSP_TOKEN_FILE`:
+
+| Value | Behavior |
+|-------|----------|
+| unset | `<install-root>/.token.json` |
+| absolute path | that file (use one path per process when sharing an install dir) |
+| relative path | resolved against the install root |
+| `none` | memory only — no file read/write (typical when tokens are injected via env) |
+
+The token file and temporary CLI `secrets.json` are written with mode `0o600` where
+the OS supports it. Access tokens are short-lived; refresh tokens are used
+automatically when present.

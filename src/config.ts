@@ -1,6 +1,6 @@
 import { config as loadEnv } from "dotenv";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import "./http.js";
 import { parsePolicy } from "./policy.js";
@@ -20,10 +20,18 @@ function required(name: string, value: string | undefined): string {
   return value.trim();
 }
 
+/** null = memory-only (DSP_TOKEN_FILE=none); default is <root>/.token.json. */
+function resolveTokenFile(installRoot: string): string | null {
+  const raw = process.env.DSP_TOKEN_FILE?.trim();
+  if (!raw) return join(installRoot, ".token.json");
+  if (raw.toLowerCase() === "none") return null;
+  return isAbsolute(raw) ? raw : resolve(installRoot, raw);
+}
+
 export const config = {
   policy: parsePolicy(process.env),
   root,
-  tokenFile: join(root, ".token.json"),
+  tokenFile: resolveTokenFile(root),
   oauth: {
     clientId: required(
       "DSP_OAUTH_CLIENT_ID",

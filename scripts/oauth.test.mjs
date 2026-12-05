@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -67,6 +67,42 @@ test("environment tokens import, refresh, persist across restarts and respect lo
   } finally {
     config.tokenFile = originalFile;
     globalThis.fetch = originalFetch;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("DSP_TOKEN_FILE=none keeps tokens in memory only", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "dsp-oauth-mem-"));
+  const originalFile = config.tokenFile;
+  const originalFetch = globalThis.fetch;
+  config.tokenFile = null;
+  const fresh = () => import(`../dist/oauth.js?test=${++serial}`);
+  try {
+    const expiry = Math.floor(Date.now() / 1000) + 3600;
+    process.env.DSP_ACCESS_TOKEN = jwt(expiry);
+    process.env.DSP_REFRESH_TOKEN = "mem-refresh";
+    process.env.DSP_ACCESS_TOKEN_EXPIRES_AT = "";
+    let oauth = await fresh();
+    assert.equal(oauth.loadToken().access_token, process.env.DSP_ACCESS_TOKEN);
+    assert.equal(oauth.authStatus().authenticated, true);
+    assert.equal(readdirSync(directory).length, 0);
+
+    process.env.DSP_ACCESS_TOKEN = jwt(1);
+    oauth = await fresh();
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ access_token: "mem-renewed", refresh_token: "mem-rotated", expires_in: 3600 }));
+    assert.equal(await oauth.getValidAccessToken(), "mem-renewed");
+    assert.equal(oauth.loadToken().refresh_token, "mem-rotated");
+    assert.equal(readdirSync(directory).length, 0);
+    assert.equal(existsSync(join(directory, "token.json")), false);
+
+    oauth.clearToken();
+    assert.equal(oauth.loadToken(), null);
+  } finally {
+    config.tokenFile = originalFile;
+    globalThis.fetch = originalFetch;
+    process.env.DSP_ACCESS_TOKEN = "";
+    process.env.DSP_REFRESH_TOKEN = "";
     rmSync(directory, { recursive: true, force: true });
   }
 });

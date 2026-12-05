@@ -113,7 +113,7 @@ server.tool("auth_status", "Show Interactive User OAuth token status and configu
 
 server.tool(
   "login_interactive",
-  "OAuth Authorization Code login (Interactive Usage). Opens browser, listens on DSP_OAUTH_REDIRECT_URI, stores token in .token.json.",
+  "OAuth Authorization Code login (Interactive Usage). Opens browser, listens on DSP_OAUTH_REDIRECT_URI, stores token in DSP_TOKEN_FILE (default .token.json; none = memory only).",
   {
     open_browser: z.boolean().optional().describe("Open browser (default true)."),
     timeout_seconds: z.number().int().min(30).max(900).optional(),
@@ -131,7 +131,7 @@ server.tool(
   },
 );
 
-server.tool("logout", "Delete stored OAuth token (.token.json) and clear in-memory API cache.", {}, async () => {
+server.tool("logout", "Delete stored OAuth token (DSP_TOKEN_FILE / .token.json) and clear in-memory API cache.", {}, async () => {
   clearToken();
   clearCache();
   return text({ ok: true, message: "Token and cache cleared." });

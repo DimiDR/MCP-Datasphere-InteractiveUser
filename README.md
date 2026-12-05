@@ -210,7 +210,7 @@ npm install
 npm run build
 ```
 
-Optional: `npm run login` writes `.token.json` without starting the MCP.
+Optional: `npm run login` writes the token file (`DSP_TOKEN_FILE`, default `.token.json`) without starting the MCP. Use a per-process `DSP_TOKEN_FILE` (or `none` for memory-only) when several MCP processes share one install directory.
 
 ## Cursor
 
