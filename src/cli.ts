@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { config } from "./config.js";
 import { authorizeCli } from "./policy.js";
-import { clearCache } from "./cache.js";
+import { cliCache, clearCache } from "./cache.js";
+import { Semaphore } from "./http.js";
 import { checkedObjectPayload, snapshotArgs } from "./object-safeguard.js";
 import { checkedCliReadOutput } from "./read-safeguard.js";
 import { inspectCliCache, isCliCacheFailure } from "./cli-cache.js";
@@ -22,6 +23,16 @@ import {
 } from "./oauth.js";
 
 const MAX_OUTPUT_CHARS = 2_000_000;
+/** Do not keep huge exports in memory. */
+const MAX_CACHED_OUTPUT_CHARS = 1_000_000;
+
+/** Each CLI call is a full Node process (~1-3 s startup, ~100 MB). Bound parallel spawns. */
+const cliSlots = new Semaphore((() => {
+  const n = Number(process.env.DSP_CLI_CONCURRENCY);
+  return Number.isInteger(n) && n >= 1 ? Math.min(n, 16) : 4;
+})());
+
+let cachedVersion: { key: string; value: string | null } | undefined;
 
 export type CliRunResult = {
   ok: boolean;
@@ -34,6 +45,7 @@ export type CliRunResult = {
   cache_init_retried?: boolean;
   warnings?: string[];
   list_page?: { raw_count: number };
+  cache_hit?: boolean;
 };
 
 export type CliStatus = {
@@ -202,6 +214,14 @@ async function writeSecretsFile(): Promise<{ path: string; cleanup: () => void }
 }
 
 function spawnCli(
+  entry: { command: string; argsPrefix: string[] },
+  cliArgs: string[],
+  options: { cwd: string; timeoutMs: number; secretsPath: string },
+) {
+  return cliSlots.run(() => spawnCliNow(entry, cliArgs, options));
+}
+
+function spawnCliNow(
   entry: { command: string; argsPrefix: string[] },
   cliArgs: string[],
   options: { cwd: string; timeoutMs: number; secretsPath: string },
@@ -410,7 +430,10 @@ export async function datasphereCliStatus(): Promise<CliStatus> {
   }
 
   let version: string | null = null;
-  if (entry) {
+  const versionKey = entry ? `${entry.command} ${entry.argsPrefix.join(" ")}` : "";
+  if (entry && cachedVersion?.key === versionKey) {
+    version = cachedVersion.value;
+  } else if (entry) {
     try {
       const ver = await new Promise<string>((resolvePromise) => {
         const child = spawn(entry.command, [...entry.argsPrefix, "--version"], {
@@ -432,6 +455,7 @@ export async function datasphereCliStatus(): Promise<CliStatus> {
         }, 15_000).unref?.();
       });
       version = ver || null;
+      if (version) cachedVersion = { key: versionKey, value: version };
     } catch {
       version = null;
     }
@@ -460,6 +484,8 @@ export async function datasphereCliRun(options: {
   args: string[];
   workingDirectory?: string;
   timeoutSeconds?: number;
+  /** Bypass the read cache (used by safety preflights that must see the current definition). */
+  noCache?: boolean;
 }): Promise<CliRunResult> {
   const sanitized = authorizeCli(config.policy, options.args);
 
@@ -481,6 +507,27 @@ export async function datasphereCliRun(options: {
   );
   const timeoutMs = timeoutSeconds * 1000;
 
+  const isRead = (sanitized[0] === "objects" && ["list", "read"].includes(sanitized[2])) ||
+    (sanitized[0] === "spaces" && ["list", "read"].includes(sanitized[1]));
+  if (isRead && !options.noCache) {
+    // Read results are cached briefly (DSP_CLI_CACHE_TTL_MS); any create/update/delete clears the cache.
+    const { value, cache_hit } = await cliCache.getOrFetch(
+      `cli:${JSON.stringify(sanitized)}`,
+      () => executeCli(sanitized, cwd, payload, entry, timeoutMs),
+      (r) => r.ok && !r.truncated && r.stdout.length <= MAX_CACHED_OUTPUT_CHARS,
+    );
+    return { ...value, cache_hit };
+  }
+  return executeCli(sanitized, cwd, payload, entry, timeoutMs);
+}
+
+async function executeCli(
+  sanitized: string[],
+  cwd: string,
+  payload: string | undefined,
+  entry: NonNullable<ReturnType<typeof resolveDatasphereEntry>>,
+  timeoutMs: number,
+): Promise<CliRunResult> {
   const secrets = await writeSecretsFile();
   const payloadPath = join(dirname(secrets.path), "checked-object.json");
   try {

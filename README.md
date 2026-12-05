@@ -191,6 +191,30 @@ The CLI bridge accepts `objects <type> list/read/create/update/delete` and `spac
 
 This is a safeguard for operations through this MCP, not a replacement for SAP permissions. The Space restriction checks the target of the command; it does not analyze dependencies or cross-Space sharing inside object definitions. Direct CLI use outside the MCP is unaffected. Authentication/status and local logout/cache maintenance remain available with reads disabled.
 
+### Replication flow delta interval guard
+
+A replication task with load type *Initial and Delta* polls the source every `deltaCheckInterval` seconds. `0` means continuous replication: the flow never idles and keeps extracting from the source system (e.g. S/4HANA). To prevent this, independently of the name prefixes:
+
+- `objects replication-flows create/update` is rejected if any delta task has a `deltaCheckInterval` below `DSP_MIN_DELTA_INTERVAL_SECONDS` (default `3600`), a non-numeric value, no interval at all, or a `deltaLoadTrigger` other than `ON_DELTA_INTERVAL`. Any `deltaCheckInterval` nested in task/flow settings is checked as well. Initial-only tasks are not affected.
+- `control_replication_flow` `start`/`resume` and `control_replication_flow_object` `resume-object`/`restart-object` first read the current design-time definition (uncached) and are blocked by the same rule. If the definition cannot be read, the action is blocked (fail closed).
+- `pause`, `stop` and `pause-object` are never blocked, so a running flow can always be stopped.
+- `prepare_object_copy` reports violations as `DELTA INTERVAL` warnings.
+
+`DSP_MIN_DELTA_INTERVAL_SECONDS=0` disables the guard. Flows created or changed directly in the Datasphere UI are not checked until they are started/resumed through this MCP.
+
+### Performance and robustness settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DSP_HTTP_TIMEOUT_SECONDS` | `120` | Per-attempt timeout for every REST/OData request (previously unlimited) |
+| `DSP_HTTP_RETRIES` | `2` | Extra attempts for GET/HEAD on connection errors, 429, 502, 503, 504 (honors `Retry-After`). POST control actions and timeouts are never retried |
+| `DSP_CLI_CONCURRENCY` | `4` | Max parallel `datasphere` CLI processes |
+| `DSP_CLI_CACHE_ENABLED` / `DSP_CLI_CACHE_TTL_MS` | `true` / `300000` | Cache for successful CLI reads (`objects list/read`, `spaces list/read`); cleared by every create/update/delete through the MCP and by `clear_cache` |
+| `DSP_PARALLEL_REQUESTS` | `12` | Parallel REST requests in `get_space_runs_in_window` |
+| `DSP_MIN_DELTA_INTERVAL_SECONDS` | `3600` | See the replication flow delta interval guard |
+
+Token refreshes are single-flight (parallel calls share one refresh). Tool results are returned as compact JSON. `list_table_names` enumerates Spaces in parallel, and its `next_skip` pages are served from the CLI cache instead of re-running every CLI listing.
+
 Run `npm test` for the build and offline safeguard checks. No tenant changes are made by these tests.
 
 `scripts/` contains only these tests (`*.test.mjs`, run by `npm test`) and `smoke-cli.ts`, a manual check against a real tenant (`npx tsx scripts/smoke-cli.ts`). Ad-hoc evaluations belong in MCP tools such as `get_space_runs_in_window`, not in scripts.
@@ -252,6 +276,7 @@ Create then verify rows: [docs/CREATE_THEN_QUERY.md](docs/CREATE_THEN_QUERY.md).
 | [docs/KNOWLEDGE.md](docs/KNOWLEDGE.md) | `cli-knowledge/` map |
 | [docs/INTERACTIVE_LOGIN.md](docs/INTERACTIVE_LOGIN.md) | OAuth troubleshooting |
 | [docs/CURSOR.md](docs/CURSOR.md) | Register in Cursor |
+| [docs/CHANGELOG.md](docs/CHANGELOG.md) | Version history |
 | [cli-knowledge/README.md](cli-knowledge/README.md) | CSN, examples, CLI handbook |
 
 ## Typical consumption workflow

@@ -1,4 +1,5 @@
 import { validateObjectPayload, type Policy } from "./policy.js";
+import { minDeltaIntervalSeconds, replicationDeltaViolations } from "./replication-guard.js";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Map = { [key: string]: Json };
@@ -159,6 +160,12 @@ export function prepareObjectCopy(options: TransformOptions, policy?: Policy) {
       folderResults.push({ path, action: folder.action, requested_id: folder.id ?? null, tenant_status: "not_verified" });
     }
     warnings.push("Folder metadata is prepared only. CLI save success does not prove folder persistence; read back the saved object and verify. Removal support is also unverified.");
+  }
+  if (options.objectType === "replication-flows") {
+    const min = minDeltaIntervalSeconds();
+    for (const v of replicationDeltaViolations(payload, min)) {
+      warnings.push(`DELTA INTERVAL: ${v.flow}: ${v.path}: ${v.problem}. Creating/starting this flow will be blocked; set deltaCheckInterval >= ${min} seconds (0 = continuous source extraction).`);
+    }
   }
   const serialized = JSON.stringify(payload, null, 2);
   if (policy?.writeObjectPrefixes.length) validateObjectPayload(policy, serialized, options.objectType);

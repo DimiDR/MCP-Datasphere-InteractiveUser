@@ -55,7 +55,7 @@ test("replication flow create/update checks flow and nested write targets, not s
     kind: "sap.dis.replicationflow",
     contents: {
       sourceSystem: [{ connectionId: "PROTECTED_CONNECTION" }],
-      replicationTasks: [{ name: "replicationtask1", sourceObject: { name: "/CDS/PROTECTED_SOURCE" }, targetObject: { name: "ABZ_TARGET", metadata: { isNew: true } } }],
+      replicationTasks: [{ name: "replicationtask1", loadType: "REPLICATE", deltaCheckInterval: 3600, sourceObject: { name: "/CDS/PROTECTED_SOURCE" }, targetObject: { name: "ABZ_TARGET", metadata: { isNew: true } } }],
     },
     sources: {}, targets: { ABZ_TARGET: { elements: { ID: {} } } }, connections: { PROTECTED_CONNECTION: {} },
   };

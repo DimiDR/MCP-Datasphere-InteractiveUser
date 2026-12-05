@@ -51,6 +51,13 @@ The observed task contains `name`, `loadType`, `priority`, `truncate`,
 is `REPLICATE`, `truncate` is `false`, and `deltaCheckInterval` is `3600`.
 Do not infer other load-mode enum values from their UI labels.
 
+`deltaCheckInterval` is the delta load interval in **seconds**. `0` means
+continuous replication: the flow keeps extracting from the source without pause.
+The MCP rejects create/update and start/resume when any delta task has an interval
+below `DSP_MIN_DELTA_INTERVAL_SECONDS` (default 3600) or none at all. Never set
+`0` unless continuous replication was explicitly requested and the guard was
+deliberately lowered.
+
 Source and target definitions contain `definition.columns` arrays. Column entries
 include `name`, `vflow.type`, `vtype-ID`, optional `key`, `businessName` and
 `metadata`. Dynamic references such as `$DYNAMIC.string_18` refer to

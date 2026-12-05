@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import { URL } from "node:url";
 import open from "open";
 import { config } from "./config.js";
+import { dspFetch } from "./http.js";
 
 export type TokenSet = {
   access_token: string;
@@ -139,10 +140,11 @@ async function exchangeCode(code: string): Promise<TokenSet> {
     client_secret: config.oauth.clientSecret(),
   });
 
-  const res = await fetch(config.oauth.tokenUrl, {
+  const res = await dspFetch(config.oauth.tokenUrl, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body,
+    timeoutMs: 30_000,
   });
 
   const text = await res.text();
@@ -167,10 +169,11 @@ async function refreshAccessToken(refreshToken: string): Promise<TokenSet> {
     client_secret: config.oauth.clientSecret(),
   });
 
-  const res = await fetch(config.oauth.tokenUrl, {
+  const res = await dspFetch(config.oauth.tokenUrl, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body,
+    timeoutMs: 30_000,
   });
 
   const text = await res.text();
@@ -185,8 +188,10 @@ async function refreshAccessToken(refreshToken: string): Promise<TokenSet> {
   };
 }
 
+let refreshInFlight: Promise<string> | null = null;
+
 export async function getValidAccessToken(): Promise<string> {
-  let token = loadToken();
+  const token = loadToken();
   if (!token?.access_token) {
     throw new Error(
       "Not authenticated. Call tool login_interactive first (opens browser for Authorization Code).",
@@ -201,9 +206,17 @@ export async function getValidAccessToken(): Promise<string> {
       "Access token expired and no refresh_token. Call login_interactive again.",
     );
   }
-  token = { ...await refreshAccessToken(token.refresh_token), env_token_hash: token.env_token_hash };
-  saveToken(token);
-  return token.access_token;
+  // Single flight: parallel tool calls (e.g. get_space_runs_in_window) must not trigger concurrent refreshes,
+  // which rotate refresh tokens and can invalidate each other.
+  if (!refreshInFlight) {
+    const { refresh_token: refreshToken, env_token_hash: envHash } = token;
+    refreshInFlight = (async () => {
+      const refreshed = { ...await refreshAccessToken(refreshToken), env_token_hash: envHash };
+      saveToken(refreshed);
+      return refreshed.access_token;
+    })().finally(() => { refreshInFlight = null; });
+  }
+  return refreshInFlight;
 }
 
 function buildAuthorizeUrl(state: string): string {

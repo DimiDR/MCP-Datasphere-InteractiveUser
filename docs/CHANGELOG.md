@@ -1,0 +1,108 @@
+# Changelog
+
+All notable changes to the SAP Datasphere Interactive Usage MCP are documented here.
+Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
+[Semantic Versioning](https://semver.org/). Entries before 1.4.0 were reconstructed from the Git history;
+the package version stayed at 1.3.0 during that period, so they are grouped by date.
+
+## [1.4.0] - 2026-12-05
+
+### Security / Safeguards
+- **Replication flow delta interval guard** (`src/replication-guard.ts`). A `deltaCheckInterval` of `0`
+  means continuous replication: the flow keeps extracting from the source system (e.g. S/4HANA) without pause.
+  - `objects replication-flows create/update` is rejected when a delta task has an interval below
+    `DSP_MIN_DELTA_INTERVAL_SECONDS` (default `3600`), a non-numeric value, no interval at all, or a
+    `deltaLoadTrigger` other than `ON_DELTA_INTERVAL`. Nested intervals in task/flow settings are checked too.
+    Applies independently of `DSP_ALLOW_WRITE_OBJECT_PREFIXES`.
+  - `control_replication_flow` `start`/`resume` and `control_replication_flow_object`
+    `resume-object`/`restart-object` read the current definition (uncached) first and are blocked by the same
+    rule; an unreadable definition blocks the action (fail closed).
+  - `pause`, `stop` and `pause-object` are never blocked.
+  - `prepare_object_copy` reports violations as `DELTA INTERVAL` warnings.
+  - `DSP_MIN_DELTA_INTERVAL_SECONDS=0` disables the guard; malformed values stop startup.
+
+### Robustness
+- All REST/OData requests now have a per-attempt timeout (`DSP_HTTP_TIMEOUT_SECONDS`, default 120 s);
+  previously a hanging tenant could block a tool call indefinitely.
+- GET/HEAD requests are retried on connection errors and HTTP 429/502/503/504 with exponential backoff,
+  honoring `Retry-After` (`DSP_HTTP_RETRIES`, default 2). POST control actions and timeouts are never retried;
+  a failed control POST reports that the action may have been executed.
+- OAuth token refresh is single-flight: parallel tool calls share one refresh instead of rotating refresh tokens
+  concurrently. Token endpoint calls have a 30 s timeout.
+- Parallel `datasphere` CLI processes are limited (`DSP_CLI_CONCURRENCY`, default 4).
+- Caches are size-bounded, and a fetch started before `clear_cache` or a mutation can no longer repopulate the cache
+  with stale data.
+
+### Performance
+- Successful read-only CLI results (`objects list/read`, `spaces list/read`) are cached
+  (`DSP_CLI_CACHE_ENABLED`, `DSP_CLI_CACHE_TTL_MS`, default 5 min). Every create/update/delete through the MCP and
+  `clear_cache` clear the cache; safety preflights bypass it.
+- `list_table_names` enumerates Spaces in parallel; `next_skip` pages are served from the CLI cache instead of
+  re-running every CLI listing.
+- `get_space_runs_in_window` uses 12 parallel requests by default (`DSP_PARALLEL_REQUESTS`, 1-32; was 6).
+- `search_api_discovery` caches the tenant discovery document with the metadata TTL.
+- `datasphere_cli_status` caches the CLI version instead of spawning `--version` on every call.
+- Tool results are returned as compact JSON (about 30-40 % fewer characters/tokens).
+- HTTP keep-alive pool increased to 32 connections.
+
+### Changed
+- `count_relational_entity` uses the shared HTTP timeout handling (`timeout_seconds` still applies).
+- Documentation: README sections for the delta interval guard and performance settings, `.env.example`,
+  `cli-knowledge/csn-structure/F-replication-flow-definition-format.md`.
+
+### Tests
+- New `scripts/replication-guard.test.mjs` (guard rules, configuration, create/update without prefixes, HTTP retry
+  and timeout behavior, semaphore limit).
+
+## 2026-12-05 - Token file
+### Added
+- `DSP_TOKEN_FILE` for configurable token persistence (absolute per-process path for shared multi-user installs;
+  `none` keeps tokens in memory only).
+
+## 2026-11-24 - CLI output
+### Changed
+- CLI output cap raised to 2,000,000 characters.
+
+## 2026-11-13 - Replication flow structures
+### Added
+- `prepare_object_copy`: deterministic local preparation of local-table and replication-flow copies/updates
+  (path-scoped replacements, collision checks, folder actions). See [OBJECT_PREPARATION.md](OBJECT_PREPARATION.md).
+- Replication flow CLI definition format documentation and write-prefix checks for nested replication targets.
+
+## 2026-11-10 - Table inventory
+### Added
+- `list_table_names`: complete design-time inventory of local and remote tables across Spaces via the guarded CLI.
+- CLI cache diagnostics in `datasphere_cli_status` and one guarded `config cache init` retry.
+
+## 2026-11-05 - Counts
+### Added
+- `count_relational_entity`: fresh server-side `$count` without downloading rows. See [COUNTS.md](COUNTS.md).
+- `get_replication_flow_run_details` and `get_task_log_v2`.
+
+## 2026-11-03 - Monitoring
+### Added
+- Monitoring REST tools: task logs, replication flow list/status, connections, certificates, SCIM users.
+- Task chain and replication flow control tools (write-gated).
+- `get_space_runs_in_window`: space-wide run overview with status counts, problem messages and CSV export;
+  `RUNNING_WITH_END_TIME` status flag.
+- `search_api_discovery`.
+- Import of existing tokens via `DSP_ACCESS_TOKEN` / `DSP_REFRESH_TOKEN`.
+
+## 2026-10-04 - Safeguards
+### Added
+- Configurable operation, Space and object prefix safeguards (`DSP_ALLOW_READ/WRITE/DELETE`,
+  `DSP_ALLOWED_WRITE_SPACES`).
+- Separate `DSP_ALLOW_READ_OBJECT_PREFIXES` and `DSP_ALLOW_WRITE_OBJECT_PREFIXES` (replacing
+  `DSP_ALLOWED_OBJECT_PREFIXES`).
+
+## [1.3.0] - 2026-09-04
+### Added
+- CLI bridge tools `datasphere_cli_status` and `datasphere_cli_run` using the MCP's Interactive Usage token.
+- `cli-knowledge/` for create-then-query workflows.
+- Warning for graphical views without `editorSettings.uiModel`.
+- MIT License.
+
+## [1.2.2] - 2026-09-04
+### Added
+- Initial release: OAuth Authorization Code login (Interactive Usage), consumption catalog, analytical and
+  relational OData queries, metadata parsing, in-memory TTL caches.

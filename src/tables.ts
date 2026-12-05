@@ -1,6 +1,7 @@
 import { datasphereCliRun, type CliRunResult } from "./cli.js";
 import { config } from "./config.js";
 import { assertOperation, objectNameAllowed } from "./policy.js";
+import { mapLimit } from "./http.js";
 
 export const tableTypes = ["local-tables", "remote-tables"] as const;
 type TableType = typeof tableTypes[number];
@@ -46,11 +47,13 @@ export async function listTableNames(options: {
   const uniqueSpaces = [...new Set(spaces)].sort();
   if (uniqueSpaces.length > 2000) throw new Error("Table inventory exceeds the 2000-Space safety limit; specify space_id.");
   const types = tableType === "all" ? tableTypes : [tableType];
-  const tables: Table[] = [];
-  const counts: { space_id: string; local_tables: number | null; remote_tables: number | null }[] = [];
-  for (const space of uniqueSpaces) {
+  type Count = { space_id: string; local_tables: number | null; remote_tables: number | null };
+  // Spaces are enumerated in parallel (CLI spawns are additionally bounded by DSP_CLI_CONCURRENCY);
+  // page results are cached by the CLI runner, so next_skip calls do not re-run the CLI.
+  const perSpace = await mapLimit(uniqueSpaces, 4, async (space) => {
+    const spaceTables: Table[] = [];
     // A type not requested was not enumerated; its count is unknown, not zero.
-    const summary: typeof counts[number] = { space_id: space, local_tables: null, remote_tables: null };
+    const summary: Count = { space_id: space, local_tables: null, remote_tables: null };
     const lists = await Promise.all(types.map(async (type) => {
       const names = new Set<string>();
       let offset = 0;
@@ -81,10 +84,12 @@ export async function listTableNames(options: {
     }));
     for (const { type, names } of lists) {
       summary[type === "local-tables" ? "local_tables" : "remote_tables"] = names.size;
-      for (const name of names) tables.push({ space_id: space, technical_name: name, type });
+      for (const name of names) spaceTables.push({ space_id: space, technical_name: name, type });
     }
-    counts.push(summary);
-  }
+    return { summary, spaceTables };
+  });
+  const tables: Table[] = perSpace.flatMap((p) => p.spaceTables);
+  const counts: Count[] = perSpace.map((p) => p.summary);
   tables.sort((a, b) => a.space_id.localeCompare(b.space_id) || a.technical_name.localeCompare(b.technical_name) || a.type.localeCompare(b.type));
   const value = tables.slice(skip, skip + top);
   const hasMore = skip + value.length < tables.length;

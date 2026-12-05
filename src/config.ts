@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import "./http.js";
 import { parsePolicy } from "./policy.js";
+import { minDeltaIntervalSeconds } from "./replication-guard.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const envPath = join(root, ".env");
@@ -58,6 +59,10 @@ export const config = {
     apiUrl: (process.env.DSP_API_URL?.trim() || required("DSP_TENANT_URL", process.env.DSP_TENANT_URL)).replace(/\/$/, ""),
     spaceId: process.env.DSP_SPACE_ID?.trim() || "",
     assetId: process.env.DSP_ASSET_ID?.trim() || "",
+  },
+  /** Validated at startup so a malformed value fails fast instead of at the first replication flow write. */
+  replication: {
+    minDeltaIntervalSeconds: minDeltaIntervalSeconds(),
   },
   cli: {
     path: process.env.DSP_CLI_PATH?.trim() || "",

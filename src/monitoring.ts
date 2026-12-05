@@ -1,8 +1,10 @@
 import { assertObjectName, assertOperation } from "./policy.js";
 import { checkedTaskLog, filterNamedList, redactSecrets } from "./read-safeguard.js";
 import { config } from "./config.js";
-import { dspFetch } from "./http.js";
+import { dspFetch, mapLimit } from "./http.js";
 import { getValidAccessToken } from "./oauth.js";
+import { cacheKey, metadataCache } from "./cache.js";
+import { assertReplicationDelta, minDeltaIntervalSeconds } from "./replication-guard.js";
 
 /**
  * Tasks, Replication Flow, Connections, Certificates and SCIM user REST APIs. Never cached: status is live.
@@ -60,11 +62,20 @@ async function call(path: string, options: CallOptions = {}): Promise<{ url: str
     if (cookies) headers.Cookie = cookies;
   }
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
-  const res = await dspFetch(url, {
-    method: options.method ?? "GET",
-    headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-  });
+  let res: Response;
+  try {
+    res = await dspFetch(url, {
+      method: options.method ?? "GET",
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    });
+  } catch (error) {
+    if (options.method === "POST") {
+      // Control POSTs are never retried automatically: the backend may have executed the action.
+      throw new Error(`${errorMessage(error)}. The control action may or may not have been executed - check the status (get_replication_flow_status / get_task_log_history) before retrying.`);
+    }
+    throw error;
+  }
   const text = await res.text();
   if (!res.ok) {
     const hint = res.status === 403
@@ -293,9 +304,41 @@ export const replicationObjectActions = ["pause-object", "resume-object", "resta
 const replicationFlowPath = (spaceId: string, flow: string) =>
   `/api/v1/datasphere/spaces/${segment("space", spaceId)}/replication-flows/${segment("object", flow)}`;
 
+/**
+ * Before anything that (re)starts delta polling, read the CURRENT design-time definition (no cache) and
+ * reject it when a delta interval is below DSP_MIN_DELTA_INTERVAL_SECONDS. pause/stop are never blocked.
+ */
+async function assertFlowDeltaInterval(spaceId: string, flow: string, action: string): Promise<void> {
+  if (minDeltaIntervalSeconds() === 0) return;
+  const { datasphereCliRun } = await import("./cli.js");
+  const hint = "Fix the definition, or set DSP_MIN_DELTA_INTERVAL_SECONDS=0 to disable this preflight.";
+  let result;
+  try {
+    result = await datasphereCliRun({
+      args: ["objects", "replication-flows", "read", "--space", spaceId, "--technical-name", flow],
+      noCache: true,
+    });
+  } catch (error) {
+    throw new Error(`Safeguard: ${action} blocked - cannot read replication flow '${flow}' to verify its delta interval: ${errorMessage(error)} ${hint}`);
+  }
+  if (!result.ok || result.truncated) {
+    throw new Error(`Safeguard: ${action} blocked - reading replication flow '${flow}' to verify its delta interval failed (exit ${result.exit_code}${result.truncated ? ", truncated" : ""}): ${result.stderr.slice(0, 400)} ${hint}`);
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(result.stdout); } catch { parsed = undefined; }
+  const flows = (parsed as { replicationflows?: Record<string, unknown> } | undefined)?.replicationflows;
+  if (!flows || typeof flows !== "object" || !(flow in flows)) {
+    throw new Error(`Safeguard: ${action} blocked - replication flow '${flow}' definition has an unexpected format. ${hint}`);
+  }
+  assertReplicationDelta({ replicationflows: { [flow]: flows[flow] } }, `${action} of replication flow '${flow}'`);
+}
+
+const STARTING_ACTIONS = new Set(["start", "resume", "resume-object", "restart-object"]);
+
 export async function controlReplicationFlow(spaceId: string, flow: string, action: typeof replicationFlowActions[number]) {
   if (!replicationFlowActions.includes(action)) throw new Error(`Safeguard: unsupported replication flow action '${action}'.`);
   assertControl(spaceId, flow);
+  if (STARTING_ACTIONS.has(action)) await assertFlowDeltaInterval(spaceId, flow, action);
   const base = replicationFlowPath(spaceId, flow);
   const { url, data } = await call(`${base}/${action}`, { method: "POST", csrfFrom: `${base}/status` });
   return { url, space_id: spaceId, technical_name: flow, action, result: data };
@@ -309,6 +352,8 @@ export async function controlReplicationFlowObject(
 ) {
   if (!replicationObjectActions.includes(action)) throw new Error(`Safeguard: unsupported replication object action '${action}'.`);
   assertControl(spaceId, flow);
+  segment("object", objectName);
+  if (STARTING_ACTIONS.has(action)) await assertFlowDeltaInterval(spaceId, flow, action);
   const base = replicationFlowPath(spaceId, flow);
   const { url, data } = await call(`${base}/objects/${segment("object", objectName)}/${action}`, {
     method: "POST", csrfFrom: `${base}/status`,
@@ -325,7 +370,11 @@ export type RunDetailMode = typeof runDetailModes[number];
 
 const MAX_WINDOW_MS = 31 * 24 * 3600 * 1000;
 const MAX_OBJECTS = 2000;
-const PARALLEL_REQUESTS = 6;
+/** Parallel REST requests for space-wide aggregation (DSP_PARALLEL_REQUESTS, 1-32, default 12). */
+const PARALLEL_REQUESTS = (() => {
+  const n = Number(process.env.DSP_PARALLEL_REQUESTS);
+  return Number.isInteger(n) && n >= 1 ? Math.min(n, 32) : 12;
+})();
 
 /** Offset (ms) of `timeZone` from UTC at instant `ms`. */
 function zoneOffset(ms: number, timeZone: string): number {
@@ -387,18 +436,6 @@ export function resolveRunWindow(
   if (start >= end) throw new Error("Time window is empty: 'from' must be before 'to'.");
   if (end - start > MAX_WINDOW_MS) throw new Error("Time window is limited to 31 days.");
   return { start, end, timeZone };
-}
-
-async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await fn(items[index]);
-    }
-  }));
-  return results;
 }
 
 function rowNames(value: unknown): string[] {
@@ -632,7 +669,11 @@ export async function searchApiDiscovery(options: { pattern: string; schema?: st
   assertOperation(config.policy, "read");
   const regex = searchPattern(options.pattern);
   const maxResults = Math.min(500, Math.max(1, options.maxResults ?? 100));
-  const { url, data } = await call("/dwaas-core/api/v1/discovery", { base: tenantBase() });
+  // The discovery document is large and static per tenant release: cache it with the metadata TTL.
+  const { value: { url, data } } = await metadataCache.getOrFetch(
+    cacheKey(["discovery", tenantBase()]),
+    () => call("/dwaas-core/api/v1/discovery", { base: tenantBase() }),
+  );
   const doc = (data ?? {}) as {
     info?: { title?: unknown; version?: unknown };
     paths?: Record<string, Record<string, { summary?: unknown; operationId?: unknown }>>;

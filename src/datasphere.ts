@@ -393,7 +393,7 @@ export async function countRelationalEntity(options: {
   const token = await getValidAccessToken();
   const res = await dspFetch(url.toString(), {
     headers: { Authorization: `Bearer ${token}`, Accept: "application/json", "Accept-Language": "en" },
-    signal: AbortSignal.timeout(timeout * 1000),
+    timeoutMs: timeout * 1000,
     redirect: "error",
   });
   // Do not echo backend bodies (they can contain data or credentials).

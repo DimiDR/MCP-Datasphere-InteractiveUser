@@ -61,7 +61,8 @@ function text(data: unknown) {
     content: [
       {
         type: "text" as const,
-        text: typeof data === "string" ? data : JSON.stringify(data, null, 2),
+        // Compact JSON: ~30-40% fewer characters/tokens than pretty-printing, so the client model reads results faster.
+        text: typeof data === "string" ? data : JSON.stringify(data),
       },
     ],
   };
@@ -77,7 +78,7 @@ function err(e: unknown) {
 
 const server = new McpServer({
   name: "sap-datasphere-interactive-mcp",
-  version: "1.3.0",
+  version: "1.4.0",
 });
 
 const parametersSchema = z
@@ -726,7 +727,7 @@ server.tool(
 
 server.tool(
   "control_replication_flow",
-  `Start, pause, resume or stop a replication flow via the Replication Flow REST API. ${controlNote}`,
+  `Start, pause, resume or stop a replication flow via the Replication Flow REST API. start/resume first read the current definition and are BLOCKED if any delta task has deltaCheckInterval below DSP_MIN_DELTA_INTERVAL_SECONDS (default 3600 s; 0 s = continuous extraction from the source). pause/stop are never blocked. ${controlNote}`,
   { space_id: z.string(), technical_name: z.string(), action: z.enum(replicationFlowActions) },
   async ({ space_id, technical_name, action }) => {
     try {
@@ -739,7 +740,7 @@ server.tool(
 
 server.tool(
   "control_replication_flow_object",
-  `Pause, resume or restart one replication object inside a replication flow. ${controlNote}`,
+  `Pause, resume or restart one replication object inside a replication flow. resume-object/restart-object are subject to the same delta interval preflight as start. ${controlNote}`,
   {
     space_id: z.string(),
     technical_name: z.string().describe("Replication flow technical name."),
@@ -828,7 +829,7 @@ server.tool(
 server.tool(
   "datasphere_cli_run",
   "For technical table inventories use list_table_names FIRST. Valid CLI table types are local-tables and remote-tables, NOT tables. Object list returns only one page (default --top 25); use explicit --top/--skip and list_page.raw_count to detect the end. " +
-  "Replication flows: objects replication-flows create/update uses root replicationflows and kind sap.dis.replicationflow; harvest a matching working read export rather than inventing connector metadata. Write prefixes also apply to nested target table names. Structure/workflow: cli-knowledge/csn-structure/F-replication-flow-definition-format.md. " +
+  "Replication flows: objects replication-flows create/update uses root replicationflows and kind sap.dis.replicationflow; every delta replication task needs an explicit deltaCheckInterval (seconds) >= DSP_MIN_DELTA_INTERVAL_SECONDS (default 3600) or the command is rejected - NEVER use 0 (continuous extraction). harvest a matching working read export rather than inventing connector metadata. Write prefixes also apply to nested target table names. Structure/workflow: cli-knowledge/csn-structure/F-replication-flow-definition-format.md. " +
   "Run ONE approved official datasphere CLI command via argv. Safeguard: objects <type> list/read/create/update/delete and spaces list/read only; explicit --space required except spaces list. Use long options (or -y for space). DSP_ALLOW_READ/WRITE/DELETE, DSP_ALLOWED_WRITE_SPACES (comma-separated) and optional DSP_ALLOW_WRITE_OBJECT_PREFIXES (e.g. ABZ*,HRA) are enforced before execution. Name restrictions apply to create/update payload definitions and delete technical names; all submitted objects must match. Independent DSP_ALLOW_READ_OBJECT_PREFIXES restrict object reads, lists and consumption queries; write prefixes do not grant read access. With read prefixes, spaces read and custom CLI list select are blocked. ONE OF ONLY TWO CLI tools — pass args as a string array after `datasphere`, e.g. [\"spaces\",\"list\"] or [\"objects\",\"views\",\"create\",\"--space\",\"X\",\"--file-path\",\"view.json\"]. Uses this MCP's Interactive token (temp secrets file); do not pass secrets/login. For rows use query_analytical_model / query_relational_entity. CSN shapes: cli-knowledge/csn-structure/; examples: cli-knowledge/examples/; commands/pitfalls: cli-knowledge/logic/. Graphical views need editorSettings.uiModel or the Data Builder canvas stays empty (tool returns warnings[]). login/logout/config secrets reset are blocked.",
   {
     args: z
@@ -852,7 +853,7 @@ server.tool(
         content: [
           {
             type: "text" as const,
-            text: JSON.stringify(result, null, 2),
+            text: JSON.stringify(result),
           },
         ],
         isError: !result.ok,
