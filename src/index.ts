@@ -78,7 +78,7 @@ function err(e: unknown) {
 
 const server = new McpServer({
   name: "sap-datasphere-interactive-mcp",
-  version: "1.4.0",
+  version: "1.4.1",
 });
 
 const parametersSchema = z

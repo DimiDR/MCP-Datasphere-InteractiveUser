@@ -5,9 +5,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 [Semantic Versioning](https://semver.org/). Entries before 1.4.0 were reconstructed from the Git history;
 the package version stayed at 1.3.0 during that period, so they are grouped by date.
 
-## [Unreleased]
+## [1.4.1] - 2026-12-09
 
 ### Fixed
+- **Replication flow control returned 404.** `control_replication_flow` and `control_replication_flow_object`
+  called `/api/v1/datasphere/spaces/.../replication-flows/...`. They now use the discovery path
+  `/dwaas-core/api/v1/spaces/.../replication-flows/...` on `DSP_TENANT_URL`, like status and list.
 - **CLI 401 / “Failed to initialize the local CLI cache” caused by a stale global login.** The CLI reads
   secrets from `~/.@sap/datasphere-cli/.cache/secrets.json` before `--secrets-file`, so an old
   `datasphere login` (other OAuth client, expired refresh token) overrode the MCP token. The runner now
