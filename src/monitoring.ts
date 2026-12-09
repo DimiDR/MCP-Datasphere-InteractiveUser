@@ -302,7 +302,7 @@ export const replicationFlowActions = ["start", "pause", "resume", "stop"] as co
 export const replicationObjectActions = ["pause-object", "resume-object", "restart-object"] as const;
 
 const replicationFlowPath = (spaceId: string, flow: string) =>
-  `/api/v1/datasphere/spaces/${segment("space", spaceId)}/replication-flows/${segment("object", flow)}`;
+  `/dwaas-core/api/v1/spaces/${segment("space", spaceId)}/replication-flows/${segment("object", flow)}`;
 
 /**
  * Before anything that (re)starts delta polling, read the CURRENT design-time definition (no cache) and
@@ -340,7 +340,7 @@ export async function controlReplicationFlow(spaceId: string, flow: string, acti
   assertControl(spaceId, flow);
   if (STARTING_ACTIONS.has(action)) await assertFlowDeltaInterval(spaceId, flow, action);
   const base = replicationFlowPath(spaceId, flow);
-  const { url, data } = await call(`${base}/${action}`, { method: "POST", csrfFrom: `${base}/status` });
+  const { url, data } = await call(`${base}/${action}`, { method: "POST", csrfFrom: `${base}/status`, base: tenantBase() });
   return { url, space_id: spaceId, technical_name: flow, action, result: data };
 }
 
@@ -356,7 +356,7 @@ export async function controlReplicationFlowObject(
   if (STARTING_ACTIONS.has(action)) await assertFlowDeltaInterval(spaceId, flow, action);
   const base = replicationFlowPath(spaceId, flow);
   const { url, data } = await call(`${base}/objects/${segment("object", objectName)}/${action}`, {
-    method: "POST", csrfFrom: `${base}/status`,
+    method: "POST", csrfFrom: `${base}/status`, base: tenantBase(),
   });
   return { url, space_id: spaceId, technical_name: flow, object: objectName, action, result: data };
 }
