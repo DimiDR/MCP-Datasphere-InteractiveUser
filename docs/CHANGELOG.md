@@ -5,6 +5,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 [Semantic Versioning](https://semver.org/). Entries before 1.4.0 were reconstructed from the Git history;
 the package version stayed at 1.3.0 during that period, so they are grouped by date.
 
+## [Unreleased]
+
+### Fixed
+- **CLI 401 / “Failed to initialize the local CLI cache” caused by a stale global login.** The CLI reads
+  secrets from `~/.@sap/datasphere-cli/.cache/secrets.json` before `--secrets-file`, so an old
+  `datasphere login` (other OAuth client, expired refresh token) overrode the MCP token. The runner now
+  starts the CLI with a private cache home (`DSP_CLI_HOME`, default `~/.dsp-mcp-datasphere/cli-home/<id>`)
+  and removes the cached `secrets.json` there before every call. `DSP_CLI_HOME=global` keeps the old behavior.
+
+### Added
+- Failed CLI runs return `warnings` hints for 401 and for an outdated CLI that rejects commands as unknown.
+
 ## [1.4.0] - 2026-12-05
 
 ### Security / Safeguards

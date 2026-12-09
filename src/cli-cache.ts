@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, rmSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -10,9 +10,38 @@ export function isCliCacheFailure(stdout: string, stderr: string): boolean {
     message.includes("failed to initialize the local cli cache");
 }
 
+export function cliCacheDir(home: string): string {
+  return join(home, ".@sap", "datasphere-cli", ".cache");
+}
+
+/**
+ * Prepare the MCP-owned CLI home: drop the cached secrets.json so the CLI falls back to the
+ * fresh --secrets-file (its secrets chain is cache -> file -> options). Discovery files stay.
+ */
+export function prepareIsolatedCliHome(home: string): void {
+  const dir = cliCacheDir(home);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  rmSync(join(dir, "secrets.json"), { force: true });
+}
+
+/** Unauthorized + outdated CLI messages that a cache init retry cannot fix. */
+export function cliFailureHints(stdout: string, stderr: string): string[] {
+  const message = `${stdout}\n${stderr}`.toLowerCase();
+  const hints: string[] = [];
+  if (message.includes("installation is outdated") && message.includes("unknown command")) {
+    hints.push("The installed datasphere CLI does not know this command. Update it: npm install -g @sap/datasphere-cli@latest, then retry.");
+  } else if (message.includes("installation is outdated")) {
+    hints.push("'CLI installation is outdated' only means the tenant reports a newer minor version than the installed CLI. It is harmless unless commands are rejected as unknown.");
+  }
+  if (/\b401\b|unauthorized/.test(message)) {
+    hints.push("CLI got 401 Unauthorized. Call login_interactive and retry; if it persists, check auth_status.");
+  }
+  return hints;
+}
+
 /** Read settings only. A saved default host differing from explicit --host is not proof of misrouting. */
 export function inspectCliCache(tenantUrl: string, home = homedir(), legacy = process.env.CLI_LEGACY_CACHE_LOCATION === "true") {
-  const settingsPath = join(home, ".@sap", "datasphere-cli", ".cache", "settings.json");
+  const settingsPath = join(cliCacheDir(home), "settings.json");
   const base = { settings_path: legacy ? null : settingsPath, configured_host: tenantUrl };
   if (legacy) return { ...base, status: "legacy_location_unchecked" as const, saved_host: null, host_matches: null };
   try {

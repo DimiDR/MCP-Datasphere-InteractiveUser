@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { inspectCliCache, isCliCacheFailure } from '../dist/cli-cache.js';
+import { cliFailureHints, inspectCliCache, isCliCacheFailure, prepareIsolatedCliHome } from '../dist/cli-cache.js';
 import { authorizeCli, parsePolicy } from '../dist/policy.js';
 
 test('cache diagnostics distinguish host mismatch, missing/invalid settings without modifying files', () => {
@@ -43,4 +43,24 @@ test('cache errors are recognized and incorrect table aliases have actionable sa
   for (const type of ['tables', 'table', 'dwctable', 'dwc_table']) {
     assert.throws(() => authorizeCli(parsePolicy({}), ['objects', type, 'list', '--space', 'DEV']), /list_table_names.*local-tables.*remote-tables/);
   }
+});
+test('isolated CLI home drops cached secrets.json (it would win over --secrets-file) but keeps discovery cache', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsp-cli-home-'));
+  const directory = join(home, '.@sap', 'datasphere-cli', '.cache');
+  try {
+    prepareIsolatedCliHome(home);
+    assert.ok(existsSync(directory));
+    writeFileSync(join(directory, 'secrets.json'), '[{"tenantUrl":"https://stale.invalid"}]');
+    writeFileSync(join(directory, 'discovery-metadata.json'), '{}');
+    prepareIsolatedCliHome(home);
+    assert.equal(existsSync(join(directory, 'secrets.json')), false);
+    assert.ok(existsSync(join(directory, 'discovery-metadata.json')));
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('CLI failure hints explain outdated install and 401', () => {
+  assert.match(cliFailureHints("Your local CLI installation is outdated. Run 'npm install @sap/datasphere-cli@latest [-g]'", "error: unknown command 'spaces'").join(' '), /npm install -g @sap\/datasphere-cli@latest/);
+  assert.match(cliFailureHints('Your local CLI installation is outdated.', '').join(' '), /harmless/);
+  assert.match(cliFailureHints('', 'Request failed with status code 401').join(' '), /login_interactive/);
+  assert.deepEqual(cliFailureHints('', 'connection timeout'), []);
 });

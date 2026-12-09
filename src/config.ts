@@ -1,5 +1,7 @@
 import { config as loadEnv } from "dotenv";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import "./http.js";
@@ -29,10 +31,28 @@ function resolveTokenFile(installRoot: string): string | null {
   return isAbsolute(raw) ? raw : resolve(installRoot, raw);
 }
 
+/**
+ * Private HOME for spawned datasphere CLI processes, or null for the user's global CLI cache
+ * (DSP_CLI_HOME=global). The CLI prefers ~/.@sap/datasphere-cli/.cache/secrets.json over
+ * --secrets-file, so a stale `datasphere login` there breaks every MCP CLI call with 401.
+ * The default is per OS user and per tenant/client/token file, so identities never share it.
+ */
+function resolveCliHome(installRoot: string, tokenFile: string | null): string | null {
+  const raw = process.env.DSP_CLI_HOME?.trim();
+  if (raw?.toLowerCase() === "global") return null;
+  if (raw) return isAbsolute(raw) ? raw : resolve(installRoot, raw);
+  const identity = [process.env.DSP_TENANT_URL, process.env.DSP_OAUTH_CLIENT_ID, tokenFile ?? "memory"]
+    .map((v) => v?.trim() ?? "").join("|");
+  const id = createHash("sha256").update(identity).digest("hex").slice(0, 12);
+  return join(homedir(), ".dsp-mcp-datasphere", "cli-home", id);
+}
+
+const tokenFile = resolveTokenFile(root);
+
 export const config = {
   policy: parsePolicy(process.env),
   root,
-  tokenFile: resolveTokenFile(root),
+  tokenFile,
   oauth: {
     clientId: required(
       "DSP_OAUTH_CLIENT_ID",
@@ -66,6 +86,7 @@ export const config = {
   },
   cli: {
     path: process.env.DSP_CLI_PATH?.trim() || "",
+    home: resolveCliHome(root, tokenFile),
     timeoutSeconds: (() => {
       const raw = Number(process.env.DSP_CLI_TIMEOUT_SECONDS);
       if (!Number.isFinite(raw) || raw <= 0) return 120;

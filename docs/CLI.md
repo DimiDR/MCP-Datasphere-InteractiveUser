@@ -81,6 +81,8 @@ Stdout/stderr are UTF-8 decoded, token-like values redacted, and large dumps tru
 
 If the CLI reports an outdated local cache, the runner runs `config cache init` once with the same secrets/host and retries the original command.
 
+The CLI runs with `HOME`/`USERPROFILE` set to a private cache home (`DSP_CLI_HOME`). Before each call the runner deletes the cached `secrets.json` there, because the CLI prefers cached secrets over `--secrets-file`. A global `datasphere login` therefore can no longer break MCP CLI calls with 401.
+
 ## Windows
 
 Prefer resolving to `node …\node_modules\@sap\datasphere-cli\terminal.js` (no `shell: true`). Set `DSP_CLI_PATH` to that `terminal.js` or to `datasphere.cmd` if needed.

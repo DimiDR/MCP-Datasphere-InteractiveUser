@@ -62,17 +62,20 @@ after building to expose the new tool.
 
 ## CLI surface: exactly two generic runner tools
 
-`datasphere_cli_status` includes a read-only `cache` diagnostic for the default
-`~/.@sap/datasphere-cli/.cache/settings.json`: configured host, saved HTTPS host,
-and matching/missing/invalid status. A different saved default is **not proof**
-that an explicitly scoped command used the wrong tenant. Legacy cache locations
-are reported as unchecked. Secrets are never read from the cache for diagnostics.
-The runner explicitly sets `--host` and its private secrets file. Recognized cache
-errors (including “Failed to initialize the local CLI cache”) trigger one existing
-`config cache init` retry with the same host/session. Initialization can still fail
-due to authentication, permissions, networking or damaged cache; the MCP does
-not automatically delete or move the global cache, which may be shared by other
-sessions. Matching settings alone do not establish discovery-cache health.
+The runner starts the CLI with a private, MCP-owned cache home (`DSP_CLI_HOME`, default
+`~/.dsp-mcp-datasphere/cli-home/<id>`, one per tenant/client/token file) and removes the
+cached `secrets.json` there before every call. Reason: the CLI reads secrets from its cache
+**before** `--secrets-file`, so an old global `datasphere login` (other OAuth client, expired
+refresh token) in `~/.@sap/datasphere-cli/.cache/secrets.json` caused 401 / “Failed to
+initialize the local CLI cache” on every call, even right after `login_interactive`. The global
+cache is no longer read or modified. `DSP_CLI_HOME=global` restores the old behavior.
+
+`datasphere_cli_status` includes a read-only `cache` diagnostic for the active cache
+`settings.json`: configured host, saved HTTPS host and matching/missing/invalid status.
+Recognized cache errors trigger one `config cache init` retry with the same host/session.
+“Your local CLI installation is outdated” only means the tenant reports a newer minor version
+than the installed CLI; it matters only when commands are rejected as unknown
+(`npm install -g @sap/datasphere-cli@latest`). Failed runs return such hints in `warnings`.
 
 | Tool | Role |
 |------|------|
@@ -208,6 +211,7 @@ A replication task with load type *Initial and Delta* polls the source every `de
 |---|---|---|
 | `DSP_HTTP_TIMEOUT_SECONDS` | `120` | Per-attempt timeout for every REST/OData request (previously unlimited) |
 | `DSP_HTTP_RETRIES` | `2` | Extra attempts for GET/HEAD on connection errors, 429, 502, 503, 504 (honors `Retry-After`). POST control actions and timeouts are never retried |
+| `DSP_CLI_HOME` | `~/.dsp-mcp-datasphere/cli-home/<id>` | Private CLI cache home (`global` = user's global CLI cache) |
 | `DSP_CLI_CONCURRENCY` | `4` | Max parallel `datasphere` CLI processes |
 | `DSP_CLI_CACHE_ENABLED` / `DSP_CLI_CACHE_TTL_MS` | `true` / `300000` | Cache for successful CLI reads (`objects list/read`, `spaces list/read`); cleared by every create/update/delete through the MCP and by `clear_cache` |
 | `DSP_PARALLEL_REQUESTS` | `12` | Parallel REST requests in `get_space_runs_in_window` |

@@ -15,7 +15,12 @@ import { cliCache, clearCache } from "./cache.js";
 import { Semaphore } from "./http.js";
 import { checkedObjectPayload, snapshotArgs } from "./object-safeguard.js";
 import { checkedCliReadOutput } from "./read-safeguard.js";
-import { inspectCliCache, isCliCacheFailure } from "./cli-cache.js";
+import {
+  cliFailureHints,
+  inspectCliCache,
+  isCliCacheFailure,
+  prepareIsolatedCliHome,
+} from "./cli-cache.js";
 import {
   authStatus,
   getValidAccessToken,
@@ -231,6 +236,7 @@ function spawnCliNow(
   stderr: string;
   timedOut: boolean;
 }> {
+  if (config.cli.home) prepareIsolatedCliHome(config.cli.home);
   const fullArgs = [
     ...entry.argsPrefix,
     ...cliArgs,
@@ -246,11 +252,7 @@ function spawnCliNow(
       cwd: options.cwd,
       shell: false,
       windowsHide: true,
-      env: {
-        ...process.env,
-        // Avoid interactive prompts hanging the MCP process
-        CI: process.env.CI || "1",
-      },
+      env: cliEnv(),
     });
 
     let stdout = "";
@@ -291,6 +293,18 @@ function spawnCliNow(
   });
 }
 
+/** Child env: no interactive prompts; with an isolated home, the CLI cache lives there. */
+function cliEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, CI: process.env.CI || "1" };
+  if (config.cli.home) {
+    // os.homedir() reads USERPROFILE on Windows and HOME elsewhere.
+    env.USERPROFILE = config.cli.home;
+    env.HOME = config.cli.home;
+    delete env.CLI_LEGACY_CACHE_LOCATION;
+  }
+  return env;
+}
+
 function packResult(
   args: string[],
   raw: {
@@ -312,6 +326,8 @@ function packResult(
   if (config.policy.readObjectPrefixes.length && args[0] === "objects" && ["list", "read"].includes(args[2])) {
     raw = { ...raw, stdout: raw.exitCode === 0 && !raw.timedOut ? checkedCliReadOutput(config.policy, args, raw.stdout) : "", stderr: raw.exitCode === 0 && !raw.timedOut ? "" : "CLI read failed; backend output hidden by read safeguard." };
   }
+  const hints = raw.exitCode !== 0 || raw.timedOut ? cliFailureHints(raw.stdout, raw.stderr) : [];
+  if (hints.length) extra = { ...extra, warnings: [...(extra?.warnings ?? []), ...hints] };
   const out = truncate(redact(raw.stdout));
   const errOut = truncate(redact(raw.stderr));
   return {
@@ -404,9 +420,16 @@ function graphicalViewUiModelWarnings(
 
 export async function datasphereCliStatus(): Promise<CliStatus> {
   const notes: string[] = [];
-  const cache = inspectCliCache(config.datasphere.tenantUrl);
+  const cache = config.cli.home
+    ? inspectCliCache(config.datasphere.tenantUrl, config.cli.home, false)
+    : inspectCliCache(config.datasphere.tenantUrl);
+  if (config.cli.home) {
+    notes.push(`CLI runs with an MCP-owned cache home (${config.cli.home}); a global 'datasphere login' in the user profile is ignored. Set DSP_CLI_HOME=global to use the global cache.`);
+  } else {
+    notes.push("DSP_CLI_HOME=global: the CLI prefers ~/.@sap/datasphere-cli/.cache/secrets.json over the MCP token. A stale global login there causes 401 on every CLI call.");
+  }
   if (cache.status === "host_differs") {
-    notes.push("CLI cache settings contain a different default host. MCP commands always pass explicit --host and a session secrets file; this difference alone does not prove a routing failure. Cache initialization failures trigger one guarded config cache init retry. The MCP never deletes/moves the global cache.");
+    notes.push("CLI cache settings contain a different default host. MCP commands always pass explicit --host and a session secrets file; this difference alone does not prove a routing failure. Cache initialization failures trigger one guarded config cache init retry.");
   }
   if (["missing", "unreadable_or_invalid", "legacy_location_unchecked"].includes(cache.status)) {
     notes.push("CLI cache settings are missing, invalid or use an unchecked legacy location; cache health cannot be confirmed from settings.");
