@@ -57,6 +57,7 @@ import {
   runTaskChain,
   searchApiDiscovery,
   validateConnection,
+  getTaskConsent,
   getReplicationFlowObjectMessages,
 } from "./monitoring.js";
 
@@ -836,6 +837,14 @@ server.tool(
   },
   async ({ space_id, connection_name, file_path }) => {
     try { return text(await cliEditConnection(space_id, connection_name, file_path)); } catch (e) { return err(e); }
+  },
+);
+server.tool(
+  "get_task_consent",
+  "Check whether the logged-in user has authorized SAP to run task chains / scheduled data integration tasks on their behalf (GET /dwaas-core/api/v1/tasks/consent). Read-only: never grants or revokes consent. run_task_chain and retry_task_chain run this check first and refuse when consent is missing or expired.",
+  {},
+  async () => {
+    try { return text(await getTaskConsent()); } catch (e) { return err(e); }
   },
 );
 server.tool(

@@ -263,22 +263,38 @@ const taskChainPath = (spaceId: string, action: "run" | "retry", chain: string) 
 const taskHistoryPath = (spaceId: string, objectId: string) =>
   `/api/v1/datasphere/tasks/logs/${segment("space", spaceId)}/objects/${segment("object", objectId)}`;
 
+/** Throws before a task chain run/retry when the user's consent is missing or expired. An unreadable consent status does not block. */
+async function assertConsentForTaskChain(action: string): Promise<ConsentInfo | { status: "UNKNOWN"; message: string }> {
+  let consent: ConsentInfo;
+  try {
+    consent = await getTaskConsent();
+  } catch (error) {
+    return { status: "UNKNOWN", message: `Consent status could not be checked: ${errorMessage(error)}` };
+  }
+  if (consent.status === "NO_CONSENT" || consent.status === "CONSENT_EXPIRED") {
+    throw new Error(`${action} blocked before starting: ${consent.message}`);
+  }
+  return consent;
+}
+
 export async function runTaskChain(spaceId: string, chain: string, inputParameters?: Record<string, string>) {
   assertControl(spaceId, chain);
+  const consent = await assertConsentForTaskChain("run_task_chain");
   const body = inputParameters && Object.keys(inputParameters).length ? { inputParameters } : undefined;
   const { url, data } = await call(taskChainPath(spaceId, "run", chain), {
     method: "POST", body, csrfFrom: taskHistoryPath(spaceId, chain),
   });
-  return { url, space_id: spaceId, task_chain: chain, result: data };
+  return { url, space_id: spaceId, task_chain: chain, consent: { status: consent.status, message: consent.message }, result: data };
 }
 
 /** Valid for FAILED or CANCELED runs that were the chain's last run. */
 export async function retryTaskChain(spaceId: string, chain: string) {
   assertControl(spaceId, chain);
+  const consent = await assertConsentForTaskChain("retry_task_chain");
   const { url, data } = await call(taskChainPath(spaceId, "retry", chain), {
     method: "POST", csrfFrom: taskHistoryPath(spaceId, chain),
   });
-  return { url, space_id: spaceId, task_chain: chain, result: data };
+  return { url, space_id: spaceId, task_chain: chain, consent: { status: consent.status, message: consent.message }, result: data };
 }
 
 export async function cancelTaskChain(spaceId: string, logId: string) {
@@ -710,6 +726,43 @@ export async function searchApiDiscovery(options: { pattern: string; schema?: st
     }
   }
   return result;
+}
+
+// ── Task chain / schedule consent (read-only) ───────────────────────────────
+
+export type ConsentInfo = {
+  status: "CONSENT_GIVEN" | "NO_CONSENT" | "CONSENT_EXPIRED" | "UNKNOWN";
+  created_at?: string;
+  valid_to?: string;
+  consent_ok: boolean;
+  message: string;
+  grant_via_api: string;
+};
+
+const CONSENT_UI_HINT = "Open SAP Datasphere > user profile (top right) > Settings > Authorized Consent Settings and authorize SAP to run task chains / scheduled tasks on your behalf (Data Integration Monitor > Task Chains also offers 'Authorize').";
+
+/** GET /dwaas-core/api/v1/tasks/consent. Read-only; never gives or revokes consent. */
+export async function getTaskConsent(): Promise<ConsentInfo> {
+  assertOperation(config.policy, "read");
+  const { data } = await call("/dwaas-core/api/v1/tasks/consent", { base: tenantBase() });
+  const d = (data && typeof data === "object" ? data : {}) as { status?: unknown; createdAt?: unknown; validTo?: unknown };
+  const status = (["CONSENT_GIVEN", "NO_CONSENT", "CONSENT_EXPIRED"] as const).find((s) => s === d.status) ?? "UNKNOWN";
+  const ok = status === "CONSENT_GIVEN";
+  const message = ok
+    ? `Consent is given${typeof d.validTo === "string" ? ` (valid to ${d.validTo})` : ""}. Task chains can run on your behalf.`
+    : status === "CONSENT_EXPIRED"
+      ? `Consent has expired. ${CONSENT_UI_HINT}`
+      : status === "NO_CONSENT"
+        ? `No consent: SAP is not authorized to run task chains or scheduled tasks on your behalf. Runs would fail with FAIL_CONSENT_NOT_AVAILABLE. ${CONSENT_UI_HINT}`
+        : `Consent status could not be determined (unexpected response). ${CONSENT_UI_HINT}`;
+  return {
+    status,
+    ...(typeof d.createdAt === "string" ? { created_at: d.createdAt } : {}),
+    ...(typeof d.validTo === "string" ? { valid_to: d.validTo } : {}),
+    consent_ok: ok,
+    message,
+    grant_via_api: "The tenant discovery lists POST /dwaas-core/api/v1/tasks/consent ('tasks consent give'). This MCP does not grant consent: it is a personal authorization that the user gives in the UI.",
+  };
 }
 
 // ── Replication flow object status and messages (read-only) ────────────────
