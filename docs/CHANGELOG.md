@@ -5,6 +5,25 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 [Semantic Versioning](https://semver.org/). Entries before 1.4.0 were reconstructed from the Git history;
 the package version stayed at 1.3.0 during that period, so they are grouped by date.
 
+## [1.5.0] - 2026-12-10
+
+### Added
+- **Folder tools** (`src/folders.ts`): `list_folders`, `create_folder` (also nested via `parent_folder`)
+  and `move_objects_to_folder` (into a folder or back to the Space root). They use the official CLI
+  commands `objects folders list/create` and `objects <type> move-to-folder` from the tenant discovery
+  document 2026.24. Analysis: `docs/Ordner-Analyse-2026-12-10.md`.
+- `datasphere_cli_run` accepts `objects <type> move-to-folder --space --technical-name [--folder]` as a
+  write operation and the object type `folders`.
+
+### Security / Safeguards
+- Folder creates are checked for the SAP shape (`Folder_` + 8 uppercase letters, `_kind sap.repo.folder`,
+  name 1-60 characters, valid parent). Moves are writes: `DSP_ALLOW_WRITE`, `DSP_ALLOWED_WRITE_SPACES`
+  and write prefixes for the moved object apply. Folder names are exempt from object prefixes.
+
+### Fixed
+- CLI notice lines such as "Your local CLI installation is outdated" before the JSON output broke JSON
+  parsing (e.g. `list_table_names`). They are now removed from `stdout` and returned in `cli_notices`.
+
 ## [1.4.1] - 2026-12-09
 
 ### Fixed

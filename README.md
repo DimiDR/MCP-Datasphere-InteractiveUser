@@ -53,12 +53,38 @@ replacement rules, not global JSON text replacement. Folder metadata is
 preserved except for the explicitly requested assignment/removal; flow target
 tables are changed only when listed explicitly.
 
-Folder assignment is **not verified tenant functionality**: a successful CLI save
-does not prove persistence. See [Object preparation and folder limitations](docs/OBJECT_PREPARATION.md)
-for the workflow, input example, read-only verification findings and safety boundaries.
-A general copy-into-existing-folder operation is not yet implemented: no working
-folder assignment mechanism has been verified. Restart/reconnect the MCP
-after building to expose the new tool.
+`prepare_object_copy` only edits `_meta/dependencies/folderAssignment` in a payload; that
+assignment is not verified tenant functionality. To put objects into folders, use the folder
+tools below instead.
+
+## Folders (since 1.5.0)
+
+The CLI (tenant discovery document 2026.24) supports folders natively:
+`objects folders list/read/create/update/delete/move-to-folder` and
+`objects <type> move-to-folder` for remote-tables, local-tables, er-models, views, task-chains,
+data-flows, replication-flows, transformation-flows, business-entities, ontologies and folders.
+Analytic models, fact models and similar types have no CLI move command.
+Background and live test: [docs/Ordner-Analyse-2026-12-10.md](docs/Ordner-Analyse-2026-12-10.md).
+
+| Tool | Parameters | Effect |
+|------|------------|--------|
+| `list_folders` | `space_id` | Read: technical name, business name and full path of every folder |
+| `create_folder` | `space_id`, `business_name`, optional `technical_name`, optional `parent_folder` | Write: creates a (nested) folder and verifies it via list |
+| `move_objects_to_folder` | `space_id`, optional `folder` (omit = Space root), `objects[]` with `technical_name` and optional `type` | Write: moves objects/folders; the type is detected when omitted |
+
+- SAP requires folder technical names `Folder_` + 8 uppercase letters (e.g. `Folder_EONDELTA`).
+  Business names are limited to 60 characters. Without `technical_name` the name is derived from
+  `business_name` (`EON` → `Folder_EONXXXXX`).
+- Write tools need `DSP_ALLOW_WRITE=true` and the Space in `DSP_ALLOWED_WRITE_SPACES`.
+  `DSP_ALLOW_WRITE_OBJECT_PREFIXES` applies to moved objects; folders themselves are exempt because
+  their names follow the fixed SAP pattern. Deleting folders stays behind `DSP_ALLOW_DELETE`
+  (via `datasphere_cli_run objects folders delete`).
+- Moving only changes the repository folder. The object is not saved or redeployed, and replication
+  flows or task chains are not started.
+- With `DSP_ALLOW_READ_OBJECT_PREFIXES` set, the CLI list output is filtered by technical name, so
+  folders are hidden unless a read prefix matches `Folder_`.
+- The CLI sometimes prints "Your local CLI installation is outdated" before its JSON. The runner now
+  removes such leading notice lines from `stdout` and returns them in `cli_notices`.
 
 ## CLI surface: exactly two generic runner tools
 
@@ -80,7 +106,7 @@ than the installed CLI; it matters only when commands are rejected as unknown
 | Tool | Role |
 |------|------|
 | `datasphere_cli_status` | Is the CLI installed? Is this MCP logged in? |
-| `datasphere_cli_run` | Run approved object CRUD and Space read/list commands as an argv array |
+| `datasphere_cli_run` | Run approved object CRUD, `move-to-folder` and Space read/list commands as an argv array |
 
 There is **no** MCP tool per CLI command. Consumption tools (`login_interactive`, `search_catalog`, `query_*`, …) never call the CLI. `list_table_names` and `get_space_runs_in_window` use it internally for read-only enumeration.
 

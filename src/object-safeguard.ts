@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { validateObjectPayload, type Policy } from "./policy.js";
+import { validateFolderPayload, validateObjectPayload, type Policy } from "./policy.js";
 import { assertReplicationDelta } from "./replication-guard.js";
 
 function rawPayload(args: string[], cwd: string): string {
@@ -20,6 +20,8 @@ function rawPayload(args: string[], cwd: string): string {
  */
 export function checkedObjectPayload(policy: Policy, args: string[], cwd: string): string | undefined {
   if (args[0] !== "objects" || !["create", "update"].includes(args[2])) return;
+  // Folders are organizational only and use SAP's fixed Folder_XXXXXXXX names; object prefixes do not apply.
+  if (args[1] === "folders") return validateFolderPayload(rawPayload(args, cwd));
   const isReplicationFlow = args[1] === "replication-flows";
   if (!policy.writeObjectPrefixes.length && !isReplicationFlow) return;
   const raw = rawPayload(args, cwd);

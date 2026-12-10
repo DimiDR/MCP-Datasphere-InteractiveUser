@@ -29,6 +29,8 @@ import {
 import { authStatus, clearToken, loginInteractive } from "./oauth.js";
 import { datasphereCliRun, datasphereCliStatus } from "./cli.js";
 import { listTableNames, tableTypes } from "./tables.js";
+import { createFolder, listFolders, moveObjectsToFolder } from "./folders.js";
+import { folderMovableTypes } from "./policy.js";
 import { prepareObjectCopy, transformObjectTypes } from "./object-transform.js";
 import {
   cancelTaskChain,
@@ -78,7 +80,7 @@ function err(e: unknown) {
 
 const server = new McpServer({
   name: "sap-datasphere-interactive-mcp",
-  version: "1.4.1",
+  version: "1.5.0",
 });
 
 const parametersSchema = z
@@ -776,6 +778,67 @@ server.tool(
   },
 );
 
+// ── Folders (CLI: objects folders list/create, objects <type> move-to-folder) ──
+
+server.tool(
+  "list_folders",
+  "List the Data Builder / Repository folders of a Space with technical name (Folder_XXXXXXXX), business name and full folder path. Read-only; uses the guarded official CLI (objects folders list) with this MCP's token.",
+  {
+    space_id: z.string().min(1).describe("Technical Space ID."),
+  },
+  async ({ space_id }) => {
+    try {
+      const folders = await listFolders(space_id);
+      return text({ space_id, count: folders.length, folders });
+    } catch (e) {
+      return err(e);
+    }
+  },
+);
+
+server.tool(
+  "create_folder",
+  "Create a folder in a Space, optionally nested under a parent folder (CLI: objects folders create). WRITE: requires DSP_ALLOW_WRITE=true and the Space in DSP_ALLOWED_WRITE_SPACES. SAP requires technical names Folder_ + 8 uppercase letters; if technical_name is omitted it is derived from business_name. Idempotent for an existing technical_name. Verifies the folder via list afterwards.",
+  {
+    space_id: z.string().min(1).describe("Technical Space ID."),
+    business_name: z.string().min(1).max(60).describe("Folder name shown in the UI, e.g. EON."),
+    technical_name: z.string().regex(/^Folder_[A-Z]{8}$/).optional().describe("Optional technical name, e.g. Folder_EONDELTA."),
+    parent_folder: z.string().regex(/^Folder_[A-Z]{8}$/).optional().describe("Technical name of the parent folder for a nested folder; omit for the Space root."),
+  },
+  async ({ space_id, business_name, technical_name, parent_folder }) => {
+    try {
+      return text(await createFolder({ spaceId: space_id, businessName: business_name, technicalName: technical_name, parentFolder: parent_folder }));
+    } catch (e) {
+      return err(e);
+    }
+  },
+);
+
+server.tool(
+  "move_objects_to_folder",
+  "Move one or more objects (or folders) into a folder, or to the Space root when folder is omitted (CLI: objects <type> move-to-folder). Only changes the repository folder: no save, no redeploy, no run. WRITE: requires DSP_ALLOW_WRITE=true, the Space in DSP_ALLOWED_WRITE_SPACES and matching DSP_ALLOW_WRITE_OBJECT_PREFIXES. Supported types: " + folderMovableTypes.join(", ") + " (analytic models etc. have no CLI move). If type is omitted it is detected by listing. Returns per-object results.",
+  {
+    space_id: z.string().min(1).describe("Technical Space ID."),
+    folder: z.string().regex(/^Folder_[A-Z]{8}$/).optional().describe("Target folder technical name; omit to move to the Space root."),
+    objects: z.array(z.object({
+      technical_name: z.string().min(1),
+      type: z.enum(folderMovableTypes as unknown as [string, ...string[]]).optional().describe("CLI object type, e.g. local-tables; detected if omitted."),
+    })).min(1).max(100),
+  },
+  async ({ space_id, folder, objects }) => {
+    try {
+      const result = await moveObjectsToFolder({
+        spaceId: space_id,
+        folder,
+        objects: objects.map((o) => ({ technical_name: o.technical_name, type: o.type as (typeof folderMovableTypes)[number] | undefined })),
+      });
+      return { ...text(result), isError: (result.failed as number) > 0 ? true : undefined };
+    } catch (e) {
+      return err(e);
+    }
+  },
+);
+
 // ── CLI bridge (exactly two generic runner tools) ─────────────────────
 
 server.tool(
@@ -830,7 +893,7 @@ server.tool(
   "datasphere_cli_run",
   "For technical table inventories use list_table_names FIRST. Valid CLI table types are local-tables and remote-tables, NOT tables. Object list returns only one page (default --top 25); use explicit --top/--skip and list_page.raw_count to detect the end. " +
   "Replication flows: objects replication-flows create/update uses root replicationflows and kind sap.dis.replicationflow; every delta replication task needs an explicit deltaCheckInterval (seconds) >= DSP_MIN_DELTA_INTERVAL_SECONDS (default 3600) or the command is rejected - NEVER use 0 (continuous extraction). harvest a matching working read export rather than inventing connector metadata. Write prefixes also apply to nested target table names. Structure/workflow: cli-knowledge/csn-structure/F-replication-flow-definition-format.md. " +
-  "Run ONE approved official datasphere CLI command via argv. Safeguard: objects <type> list/read/create/update/delete and spaces list/read only; explicit --space required except spaces list. Use long options (or -y for space). DSP_ALLOW_READ/WRITE/DELETE, DSP_ALLOWED_WRITE_SPACES (comma-separated) and optional DSP_ALLOW_WRITE_OBJECT_PREFIXES (e.g. ABZ*,HRA) are enforced before execution. Name restrictions apply to create/update payload definitions and delete technical names; all submitted objects must match. Independent DSP_ALLOW_READ_OBJECT_PREFIXES restrict object reads, lists and consumption queries; write prefixes do not grant read access. With read prefixes, spaces read and custom CLI list select are blocked. ONE OF ONLY TWO CLI tools — pass args as a string array after `datasphere`, e.g. [\"spaces\",\"list\"] or [\"objects\",\"views\",\"create\",\"--space\",\"X\",\"--file-path\",\"view.json\"]. Uses this MCP's Interactive token (temp secrets file); do not pass secrets/login. For rows use query_analytical_model / query_relational_entity. CSN shapes: cli-knowledge/csn-structure/; examples: cli-knowledge/examples/; commands/pitfalls: cli-knowledge/logic/. Graphical views need editorSettings.uiModel or the Data Builder canvas stays empty (tool returns warnings[]). login/logout/config secrets reset are blocked.",
+  "Run ONE approved official datasphere CLI command via argv. Safeguard: objects <type> list/read/create/update/delete, objects <type> move-to-folder (--technical-name, optional --folder) and spaces list/read only (folders: objects folders ...; prefer list_folders/create_folder/move_objects_to_folder); explicit --space required except spaces list. Use long options (or -y for space). DSP_ALLOW_READ/WRITE/DELETE, DSP_ALLOWED_WRITE_SPACES (comma-separated) and optional DSP_ALLOW_WRITE_OBJECT_PREFIXES (e.g. ABZ*,HRA) are enforced before execution. Name restrictions apply to create/update payload definitions and delete technical names; all submitted objects must match. Independent DSP_ALLOW_READ_OBJECT_PREFIXES restrict object reads, lists and consumption queries; write prefixes do not grant read access. With read prefixes, spaces read and custom CLI list select are blocked. ONE OF ONLY TWO CLI tools — pass args as a string array after `datasphere`, e.g. [\"spaces\",\"list\"] or [\"objects\",\"views\",\"create\",\"--space\",\"X\",\"--file-path\",\"view.json\"]. Uses this MCP's Interactive token (temp secrets file); do not pass secrets/login. For rows use query_analytical_model / query_relational_entity. CSN shapes: cli-knowledge/csn-structure/; examples: cli-knowledge/examples/; commands/pitfalls: cli-knowledge/logic/. Graphical views need editorSettings.uiModel or the Data Builder canvas stays empty (tool returns warnings[]). login/logout/config secrets reset are blocked.",
   {
     args: z
       .array(z.string())

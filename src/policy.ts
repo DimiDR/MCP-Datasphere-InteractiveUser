@@ -63,6 +63,28 @@ export function readPrefixFilter(policy: Policy, field: string, filter?: string)
 }
 
 /** Inspect every submitted object, not references to existing source objects. */
+/** Folder payload: exactly one Folder_XXXXXXXX key with _kind sap.repo.folder and a business name. */
+export function validateFolderPayload(raw: string): string {
+  let payload: unknown;
+  try { payload = JSON.parse(raw); } catch { throw new Error("Safeguard: folder payload must be valid JSON."); }
+  const isMap = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === "object" && !Array.isArray(value);
+  if (!isMap(payload) || Object.keys(payload).length !== 1) throw new Error("Safeguard: folder payload must contain exactly one folder.");
+  const [name, def] = Object.entries(payload)[0];
+  if (!FOLDER_NAME.test(name)) throw new Error("Safeguard: folder technical name must match Folder_ + 8 uppercase letters.");
+  if (!isMap(def) || def._kind !== "sap.repo.folder" || !isMap(def._folderProperties)) {
+    throw new Error("Safeguard: folder payload needs _kind 'sap.repo.folder' and _folderProperties.");
+  }
+  const props = def._folderProperties;
+  if (typeof props.name !== "string" || !props.name.trim() || props.name.length > 60) {
+    throw new Error("Safeguard: folder business name (_folderProperties.name) must be 1-60 characters.");
+  }
+  if (props.parent !== undefined && (typeof props.parent !== "string" || !FOLDER_NAME.test(props.parent))) {
+    throw new Error("Safeguard: folder parent must be a folder technical name (Folder_ + 8 uppercase letters).");
+  }
+  return JSON.stringify(payload);
+}
+
 export function validateObjectPayload(policy: Policy, raw: string, objectType: string, operation: Operation = "write"): string {
   let payload: unknown;
   try { payload = JSON.parse(raw); } catch { throw new Error("Safeguard: object payload must be valid JSON."); }
@@ -117,8 +139,18 @@ const objectTypes = new Set([
   "remote-tables", "local-tables", "views", "analytic-models", "er-models",
   "data-flows", "replication-flows", "transformation-flows", "task-chains",
   "data-access-controls", "business-entities", "fact-models", "consumption-models",
-  "intelligent-lookups", "contexts", "types", "ontologies", "services",
+  "intelligent-lookups", "contexts", "types", "ontologies", "services", "folders",
 ]);
+
+/** Object types whose CLI exposes `move-to-folder` (tenant discovery document 2026.24). */
+export const folderMovableTypes = Object.freeze([
+  "remote-tables", "local-tables", "er-models", "views", "task-chains", "data-flows",
+  "replication-flows", "transformation-flows", "business-entities", "ontologies", "folders",
+] as const);
+const movable = new Set<string>(folderMovableTypes);
+
+/** SAP: folder technical names are Folder_ followed by exactly 8 uppercase letters. */
+export const FOLDER_NAME = /^Folder_[A-Z]{8}$/;
 
 /** Only known command/option combinations can reach the CLI. No inherited scope. */
 export function authorizeCli(policy: Policy, args: string[]): string[] {
@@ -132,17 +164,20 @@ export function authorizeCli(policy: Policy, args: string[]): string[] {
   const objects = args[0] === "objects" && objectTypes.has(args[1]);
   const spaces = args[0] === "spaces";
   const action = args[objects ? 2 : 1];
-  if (!(objects && ["list", "read", "create", "update", "delete"].includes(action)) &&
+  const move = objects && action === "move-to-folder";
+  if (move && !movable.has(args[1])) return deny(`objects ${args[1]} has no move-to-folder command.`);
+  if (!(objects && ["list", "read", "create", "update", "delete"].includes(action)) && !move &&
       !(spaces && ["list", "read"].includes(action))) {
-    return deny("command is not approved. Use objects <type> list/read/create/update/delete or spaces list/read.");
+    return deny("command is not approved. Use objects <type> list/read/create/update/delete/move-to-folder or spaces list/read.");
   }
-  const operation: Operation = action === "delete" ? "delete" : ["create", "update"].includes(action) ? "write" : "read";
+  const operation: Operation = action === "delete" ? "delete" : ["create", "update", "move-to-folder"].includes(action) ? "write" : "read";
   const valueFlags = new Set(["--space"]);
   const boolFlags = new Set<string>();
   if (objects && action === "list") ["--technical-names", "--filter", "--select", "--top", "--skip"].forEach((f) => valueFlags.add(f));
-  if (objects && ["read", "delete"].includes(action)) valueFlags.add("--technical-name");
+  if (objects && ["read", "delete", "move-to-folder"].includes(action)) valueFlags.add("--technical-name");
+  if (move) valueFlags.add("--folder");
   if (objects && action === "read") valueFlags.add("--accept");
-  if (operation === "write") {
+  if (operation === "write" && !move) {
     ["--file-path", "--input", "--custom-validation-options"].forEach((f) => valueFlags.add(f));
     ["--save-anyway", "--allow-missing-dependencies", "--no-deploy"].forEach((f) => boolFlags.add(f));
   }
@@ -167,6 +202,9 @@ export function authorizeCli(policy: Policy, args: string[]): string[] {
       if (!/^[A-Za-z0-9_]+$/.test(value)) return deny("invalid technical Space ID.");
       space = value;
     }
+    if (flag === "--folder" && !FOLDER_NAME.test(value)) {
+      return deny("invalid --folder; use a folder technical name like Folder_ABCDEFGH, or omit --folder to move to the space root.");
+    }
     output.push(flag, value);
   }
   if ((objects || action === "read") && !space) return deny("explicit --space is required; CLI defaults are not used.");
@@ -187,6 +225,13 @@ export function authorizeCli(policy: Policy, args: string[]): string[] {
       else output.push("--filter", filter);
       output.push("--select", "technicalName");
     }
+  }
+  if (move) {
+    const index = output.indexOf("--technical-name");
+    if (index < 0) return deny("move-to-folder requires --technical-name.");
+    // Folders follow SAP's fixed Folder_XXXXXXXX pattern and are exempt from object name prefixes.
+    if (args[1] !== "folders") assertObjectName(policy, output[index + 1]);
+    else if (!FOLDER_NAME.test(output[index + 1])) return deny("folder technical name must match Folder_ + 8 uppercase letters.");
   }
   if (operation === "delete" && policy.writeObjectPrefixes.length) {
     const index = output.indexOf("--technical-name");

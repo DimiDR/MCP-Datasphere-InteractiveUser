@@ -51,6 +51,8 @@ export type CliRunResult = {
   warnings?: string[];
   list_page?: { raw_count: number };
   cache_hit?: boolean;
+  /** Non-JSON notice lines the CLI printed before its JSON output (removed from stdout). */
+  cli_notices?: string[];
 };
 
 export type CliStatus = {
@@ -305,6 +307,31 @@ function cliEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+/**
+ * The CLI may print notices (e.g. "Your local CLI installation is outdated ...") before its JSON.
+ * Return stdout starting at the first line that begins a JSON document, if that remainder parses;
+ * otherwise return stdout unchanged.
+ */
+export function stripCliNotices(stdout: string): { stdout: string; notices: string[] } {
+  try { JSON.parse(stdout); return { stdout, notices: [] }; } catch { /* look for leading notices */ }
+  const lines = stdout.split(/\r?\n/);
+  for (let i = 1; i < lines.length; i++) {
+    const head = lines[i].trimStart();
+    if (!head.startsWith("{") && !head.startsWith("[")) continue;
+    const rest = lines.slice(i).join("\n");
+    try {
+      JSON.parse(rest);
+      return { stdout: rest, notices: lines.slice(0, i).map((l) => l.trim()).filter(Boolean) };
+    } catch { /* keep searching */ }
+  }
+  return { stdout, notices: [] };
+}
+
+/** Parse CLI JSON output, tolerating leading notice lines. Throws on non-JSON output. */
+export function parseCliJson(stdout: string): unknown {
+  return JSON.parse(stripCliNotices(stdout).stdout);
+}
+
 function packResult(
   args: string[],
   raw: {
@@ -315,6 +342,13 @@ function packResult(
   },
   extra?: Partial<CliRunResult>,
 ): CliRunResult {
+  if (raw.exitCode === 0 && !raw.timedOut) {
+    const stripped = stripCliNotices(raw.stdout);
+    if (stripped.notices.length) {
+      raw = { ...raw, stdout: stripped.stdout };
+      extra = { ...extra, cli_notices: stripped.notices };
+    }
+  }
   let listPage: CliRunResult["list_page"];
   if (args[0] === "objects" && args[2] === "list" && raw.exitCode === 0 && !raw.timedOut) {
     try {
@@ -604,7 +638,7 @@ async function executeCli(
       secrets.cleanup();
     }
     // A failed or timed-out mutation may still have changed backend state.
-    if (sanitized[0] === "objects" && ["create", "update", "delete"].includes(sanitized[2])) {
+    if (sanitized[0] === "objects" && ["create", "update", "delete", "move-to-folder"].includes(sanitized[2])) {
       clearCache();
     }
   }
