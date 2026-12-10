@@ -13,7 +13,7 @@ import { config } from "./config.js";
 import { authorizeCli } from "./policy.js";
 import { cliCache, clearCache } from "./cache.js";
 import { Semaphore } from "./http.js";
-import { checkedObjectPayload, snapshotArgs } from "./object-safeguard.js";
+import { checkedConnectionPayload, checkedObjectPayload, snapshotArgs } from "./object-safeguard.js";
 import { checkedCliReadOutput } from "./read-safeguard.js";
 import {
   cliFailureHints,
@@ -552,7 +552,7 @@ export async function datasphereCliRun(options: {
   if (!existsSync(cwd)) {
     throw new Error(`working_directory does not exist: ${cwd}`);
   }
-  const payload = checkedObjectPayload(config.policy, sanitized, cwd);
+  const payload = checkedObjectPayload(config.policy, sanitized, cwd) ?? checkedConnectionPayload(config.policy, sanitized, cwd);
   const entry = resolveDatasphereEntry();
   if (!entry) {
     throw new Error("datasphere CLI not found. Install @sap/datasphere-cli globally or set DSP_CLI_PATH.");

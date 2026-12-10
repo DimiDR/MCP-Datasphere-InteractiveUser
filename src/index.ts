@@ -30,6 +30,7 @@ import { authStatus, clearToken, loginInteractive } from "./oauth.js";
 import { datasphereCliRun, datasphereCliStatus } from "./cli.js";
 import { listTableNames, tableTypes } from "./tables.js";
 import { createFolder, listFolders, moveObjectsToFolder } from "./folders.js";
+import { cliCreateConnection, cliEditConnection, cliGetConnection, cliListConnections, cliValidateConnection, connectionTypeIds } from "./connections.js";
 import { folderMovableTypes } from "./policy.js";
 import { prepareObjectCopy, transformObjectTypes } from "./object-transform.js";
 import {
@@ -778,6 +779,64 @@ server.tool(
   },
 );
 
+// ── Connections via CLI (spaces connections list/get/validate/create/edit) ──
+
+server.tool(
+  "cli_list_connections",
+  "List the connections of a Space with the official CLI command `spaces connections list` (read-only). Credential-like fields are masked. Complements the REST tool list_connections.",
+  {
+    space_id: z.string().min(1),
+    top: z.number().int().min(1).max(500).optional().describe("Page size (default 100)."),
+    skip: z.number().int().nonnegative().optional(),
+  },
+  async ({ space_id, top, skip }) => {
+    try { return text(await cliListConnections(space_id, { top, skip })); } catch (e) { return err(e); }
+  },
+);
+
+server.tool(
+  "cli_get_connection",
+  "Read one connection definition with the official CLI command `spaces connections get` (read-only). Credential-like fields are masked.",
+  { space_id: z.string().min(1), connection_name: z.string().min(1) },
+  async ({ space_id, connection_name }) => {
+    try { return text(await cliGetConnection(space_id, connection_name)); } catch (e) { return err(e); }
+  },
+);
+
+server.tool(
+  "cli_validate_connection",
+  "Run SAP's connection validation with the official CLI command `spaces connections validate` (changes nothing).",
+  { space_id: z.string().min(1), connection_name: z.string().min(1) },
+  async ({ space_id, connection_name }) => {
+    try { return text(await cliValidateConnection(space_id, connection_name)); } catch (e) { return err(e); }
+  },
+);
+
+server.tool(
+  "cli_create_connection",
+  "Create a connection with the official CLI command `spaces connections create`. WRITE: requires DSP_ALLOW_WRITE=true, the Space in DSP_ALLOWED_WRITE_SPACES and a payload name matching DSP_ALLOW_WRITE_OBJECT_PREFIXES (if set). The definition INCLUDING credentials is read only from file_path (no inline input), snapshotted before the CLI runs and never echoed. Only call when the user explicitly asks.",
+  {
+    space_id: z.string().min(1),
+    type_id: z.enum(connectionTypeIds as unknown as [string, ...string[]]).describe("Connection type, e.g. SAPS4HANACLOUD."),
+    file_path: z.string().min(1).describe("Path to the JSON connection definition file (relative to the MCP root or absolute)."),
+  },
+  async ({ space_id, type_id, file_path }) => {
+    try { return text(await cliCreateConnection(space_id, type_id, file_path)); } catch (e) { return err(e); }
+  },
+);
+
+server.tool(
+  "cli_edit_connection",
+  "Edit a connection with the official CLI command `spaces connections edit`. WRITE: same safeguards as cli_create_connection. The definition is read only from file_path; if it contains 'name', it must equal connection_name. Only call when the user explicitly asks.",
+  {
+    space_id: z.string().min(1),
+    connection_name: z.string().min(1),
+    file_path: z.string().min(1).describe("Path to the JSON connection definition file."),
+  },
+  async ({ space_id, connection_name, file_path }) => {
+    try { return text(await cliEditConnection(space_id, connection_name, file_path)); } catch (e) { return err(e); }
+  },
+);
 // ── Folders (CLI: objects folders list/create, objects <type> move-to-folder) ──
 
 server.tool(

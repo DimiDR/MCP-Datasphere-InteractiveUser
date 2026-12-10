@@ -163,6 +163,7 @@ export function authorizeCli(policy: Policy, args: string[]): string[] {
   }
   const objects = args[0] === "objects" && objectTypes.has(args[1]);
   const spaces = args[0] === "spaces";
+  if (args[0] === "spaces" && args[1] === "connections") return authorizeConnectionsCli(policy, args);
   const action = args[objects ? 2 : 1];
   const move = objects && action === "move-to-folder";
   if (move && !movable.has(args[1])) return deny(`objects ${args[1]} has no move-to-folder command.`);
@@ -238,5 +239,70 @@ export function authorizeCli(policy: Policy, args: string[]): string[] {
     if (index < 0) return deny("explicit --technical-name required with name restrictions enabled.");
     assertObjectName(policy, output[index + 1]);
   }
+  return output;
+}
+
+/** Connection type IDs accepted by `spaces connections create --type-id` (tenant discovery 2026.24). */
+export const connectionTypeIds = Object.freeze([
+  "ABAP", "ADL", "ATHENA", "AZURESQL", "BIGQUERY", "CDI", "CONFLUENT", "GCS", "GENERICJDBC", "GENERICHTTP",
+  "HANA", "HDFS", "HDLDB", "HDL_FILES", "REDSHIFT", "KAFKA", "MSSQL", "ODATA", "ORACLEDB", "S3",
+  "SAPBWMODELTRANSFER", "SAPBW", "SAPECC", "SAPSF", "SAPS4HANACLOUD", "SAPS4HANAOP", "SFTP", "SNOWFLAKE",
+  "SIGNAVIO", "ONELAKE", "WASB", "MYSQL",
+] as const);
+
+/**
+ * `spaces connections list|get|validate|create|edit`. Connection payloads carry credentials, so create/edit
+ * accept only --file-path (never --input, which would put secrets on the command line / process list).
+ * Deleting connections is not approved.
+ */
+function authorizeConnectionsCli(policy: Policy, args: string[]): string[] {
+  const deny = (message: string): never => { throw new Error(`Safeguard: ${message}`); };
+  const action = args[2];
+  if (action === "delete") return deny("deleting connections is not approved.");
+  if (!["list", "get", "validate", "create", "edit"].includes(action)) {
+    return deny("command is not approved. Use spaces connections list/get/validate/create/edit.");
+  }
+  const operation: Operation = ["create", "edit"].includes(action) ? "write" : "read";
+  const valueFlags = new Set(["--space"]);
+  const boolFlags = new Set<string>();
+  if (action === "list") ["--top", "--skip"].forEach((f) => valueFlags.add(f));
+  if (["get", "validate", "edit"].includes(action)) valueFlags.add("--name");
+  if (action === "create") valueFlags.add("--type-id");
+  if (operation === "write") valueFlags.add("--file-path");
+  const output = args.slice(0, 3);
+  const seen = new Set<string>();
+  let space: string | undefined;
+  for (let i = 3; i < args.length; i++) {
+    const token = args[i];
+    const eq = token.indexOf("=");
+    const rawFlag = eq < 0 ? token : token.slice(0, eq);
+    const flag = rawFlag === "-y" ? "--space" : rawFlag;
+    if (flag === "--input" || flag === "-i") {
+      return deny("connection payloads must be passed with --file-path (credentials must not appear on the command line).");
+    }
+    if (seen.has(flag)) return deny(`duplicate option ${flag}.`);
+    seen.add(flag);
+    if (boolFlags.has(flag) && eq < 0) { output.push(flag); continue; }
+    if (!valueFlags.has(flag)) return deny(`unsupported option ${rawFlag} for spaces connections ${action}; use documented long options.`);
+    const value = eq < 0 ? args[++i] : token.slice(eq + 1);
+    if (!value || (value.startsWith("-") && flag !== "--file-path")) return deny(`missing value for ${flag}.`);
+    if (flag === "--space") {
+      if (!/^[A-Za-z0-9_]+$/.test(value)) return deny("invalid technical Space ID.");
+      space = value;
+    }
+    if (flag === "--name" && !/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(value)) return deny("invalid connection name.");
+    if (flag === "--type-id" && !(connectionTypeIds as readonly string[]).includes(value)) return deny(`unknown connection type '${value}'.`);
+    if ((flag === "--top" || flag === "--skip") && !/^[0-9]+$/.test(value)) return deny(`${flag} must be a non-negative integer.`);
+    output.push(flag, value);
+  }
+  if (!space) return deny("explicit --space is required; CLI defaults are not used.");
+  assertOperation(policy, operation, space);
+  if (["get", "validate", "edit"].includes(action)) {
+    const index = output.indexOf("--name");
+    if (index < 0) return deny(`spaces connections ${action} requires --name.`);
+    assertObjectName(policy, output[index + 1], operation === "write" ? "write" : "read");
+  }
+  if (operation === "write" && !output.includes("--file-path")) return deny(`spaces connections ${action} requires --file-path.`);
+  if (action === "create" && !output.includes("--type-id")) return deny("spaces connections create requires --type-id.");
   return output;
 }
