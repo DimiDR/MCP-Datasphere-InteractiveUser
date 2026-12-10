@@ -711,3 +711,74 @@ export async function searchApiDiscovery(options: { pattern: string; schema?: st
   }
   return result;
 }
+
+// ── Replication flow object status and messages (read-only) ────────────────
+
+type LogMessage = { messageNumber?: number; severity?: string; text?: string; timestamp?: string; details?: string };
+type LogLike = { logId?: unknown; status?: unknown; subStatus?: unknown; startTime?: unknown; endTime?: unknown; messages?: LogMessage[]; children?: unknown[] };
+
+function logRows(value: unknown): LogLike[] {
+  const rows = Array.isArray(value) ? value : (value as { logs?: unknown; value?: unknown } | null)?.logs ?? (value as { value?: unknown } | null)?.value;
+  return Array.isArray(rows) ? (rows as LogLike[]) : [];
+}
+
+/**
+ * Per-object status (status endpoint datasets) plus the run log messages of recent runs.
+ * The documented Tasks / Replication Flow status APIs do not expose the per-object "Object log"
+ * of the Data Integration Monitor; this tool returns everything they do expose and says so.
+ */
+export async function getReplicationFlowObjectMessages(spaceId: string, technicalName: string, options: { logId?: string; maxRuns?: number } = {}) {
+  assertOperation(config.policy, "read");
+  assertObjectName(config.policy, technicalName, "read");
+  const maxRuns = Math.min(20, Math.max(1, options.maxRuns ?? 5));
+  const status = await getReplicationFlowStatus(spaceId, technicalName).catch((e) => ({ error: errorMessage(e) }));
+  const st = (status as { status?: unknown }).status;
+  const datasets = st && typeof st === "object" && Array.isArray((st as { datasets?: unknown }).datasets)
+    ? ((st as { datasets: Record<string, unknown>[] }).datasets).map((d) => ({
+        source: d.source, target: d.target, load_type: d.loadType, status: d.status, state: d.state, last_transfer_at: d.lastTransferAt,
+      }))
+    : [];
+  let runs: LogLike[] = [];
+  let historyError: string | undefined;
+  try {
+    runs = logRows((await getTaskLogHistory(spaceId, technicalName)).logs);
+  } catch (e) { historyError = errorMessage(e); }
+  runs.sort((a, b) => String(b.startTime ?? "").localeCompare(String(a.startTime ?? "")));
+  if (options.logId) {
+    const wanted = runs.filter((r) => String(r.logId) === options.logId);
+    runs = wanted.length ? wanted : [{ logId: Number(options.logId) }];
+  } else {
+    runs = runs.slice(0, maxRuns);
+  }
+  const detailed = await mapLimit(runs, 4, async (run) => {
+    if (run.logId == null) return { log_id: null };
+    try {
+      const log = (await getTaskLog(spaceId, String(run.logId), "extended")).log as LogLike;
+      if (log && typeof log === "object" && "objectId" in log && (log as { objectId?: unknown }).objectId !== technicalName) {
+        return { log_id: run.logId, error: "log belongs to another object" };
+      }
+      const messages = Array.isArray(log?.messages) ? log.messages : [];
+      const problems = messages.filter((m) => !["INFO"].includes(String(m.severity ?? "").toUpperCase()));
+      return {
+        log_id: run.logId,
+        status: log?.status ?? run.status,
+        sub_status: log?.subStatus ?? run.subStatus,
+        start_time: log?.startTime ?? run.startTime,
+        end_time: log?.endTime ?? run.endTime,
+        problem_messages: problems.map((m) => ({ severity: m.severity, timestamp: m.timestamp, text: m.text, ...(m.details ? { details: m.details } : {}) })),
+        all_messages: messages.map((m) => ({ severity: m.severity, timestamp: m.timestamp, text: m.text, ...(m.details ? { details: m.details } : {}) })),
+      };
+    } catch (e) {
+      return { log_id: run.logId, error: errorMessage(e) };
+    }
+  });
+  return {
+    space_id: spaceId,
+    technical_name: technicalName,
+    flow_status: st ?? status,
+    objects: datasets,
+    runs: detailed,
+    ...(historyError ? { history_error: historyError } : {}),
+    object_log_availability: "The documented task log and replication flow status APIs (tenant discovery 2026.24) contain run-level messages only. The per-object 'Object log' shown in the Data Integration Monitor (e.g. source authorization errors) is not exposed there; check it in the monitor if problem_messages is empty although an object failed.",
+  };
+}

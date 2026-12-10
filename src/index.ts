@@ -57,6 +57,7 @@ import {
   runTaskChain,
   searchApiDiscovery,
   validateConnection,
+  getReplicationFlowObjectMessages,
 } from "./monitoring.js";
 
 function text(data: unknown) {
@@ -835,6 +836,19 @@ server.tool(
   },
   async ({ space_id, connection_name, file_path }) => {
     try { return text(await cliEditConnection(space_id, connection_name, file_path)); } catch (e) { return err(e); }
+  },
+);
+server.tool(
+  "get_replication_flow_object_messages",
+  "Read-only diagnosis of a replication flow: per-object (dataset) status from the status endpoint plus the messages of recent runs (extended task log), with WARNING/ERROR messages separated. Optionally restrict to one log_id. The per-object 'Object log' of the Data Integration Monitor is not available through the documented APIs; the result says so.",
+  {
+    space_id: z.string().min(1),
+    technical_name: z.string().min(1).describe("Replication flow technical name."),
+    log_id: z.string().regex(/^[0-9]+$/).optional().describe("Only this run."),
+    max_runs: z.number().int().min(1).max(20).optional().describe("Recent runs to inspect (default 5)."),
+  },
+  async ({ space_id, technical_name, log_id, max_runs }) => {
+    try { return text(await getReplicationFlowObjectMessages(space_id, technical_name, { logId: log_id, maxRuns: max_runs })); } catch (e) { return err(e); }
   },
 );
 // ── Folders (CLI: objects folders list/create, objects <type> move-to-folder) ──
