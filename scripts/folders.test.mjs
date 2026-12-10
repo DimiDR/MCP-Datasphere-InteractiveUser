@@ -2,8 +2,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { authorizeCli, parsePolicy, validateFolderPayload } from "../dist/policy.js";
 import { checkedObjectPayload } from "../dist/object-safeguard.js";
-import { parseCliJson, stripCliNotices } from "../dist/cli.js";
-import { folderTechnicalName } from "../dist/folders.js";
+
+Object.assign(process.env, {
+  DSP_OAUTH_CLIENT_ID: "test", DSP_OAUTH_CLIENT_SECRET: "test",
+  DSP_OAUTH_AUTHORIZE_URL: "https://example.invalid/authorize",
+  DSP_OAUTH_TOKEN_URL: "https://example.invalid/token", DSP_TENANT_URL: "https://example.invalid",
+});
+const { parseCliJson, stripCliNotices } = await import("../dist/cli.js");
+const { folderTechnicalName } = await import("../dist/folders.js");
 
 const write = parsePolicy({ DSP_ALLOW_WRITE: "true", DSP_ALLOWED_WRITE_SPACES: "AD_MCP" });
 const readOnly = parsePolicy({});

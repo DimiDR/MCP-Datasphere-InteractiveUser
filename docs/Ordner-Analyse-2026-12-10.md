@@ -96,3 +96,18 @@ Weitere Änderungen:
 - Die global installierte CLI ist veraltet (2026.22.0). Für die MCP-Nutzung reicht das,
   ein Update (`npm install -g @sap/datasphere-cli@latest`) entfernt aber auch den Hinweis.
 - Nach dem Merge muss das MCP neu gebaut und in Claude Code bzw. Cursor neu gestartet werden, damit die Tools sichtbar sind.
+
+## 5. Analytic Models und Fact Models in einen Ordner verschieben (Analyse 11.12.2026)
+
+Geprüfte Wege:
+
+| Weg | Ergebnis |
+|---|---|
+| (a) Neuere CLI/Discovery | Die installierte CLI ist 2026.22.0, das ist auch die neueste Version auf npm. Das Discovery-Dokument des Tenants (2026.24.0) listet `move-to-folder` nur für remote-tables, local-tables, er-models, views, task-chains, data-flows, replication-flows, transformation-flows, business-entities, ontologies und folders. **Für analytic-models und fact-models gibt es keinen Move-Befehl**, nur create/list/read/update/delete. |
+| (b) `objects analytic-models update` mit Ordnerfeld | Im Export eines Analytic Models steht die Zuordnung unter `definitions.<name>._meta/dependencies/folderAssignment` (bei `AD_MCP_R_AM_UMSATZ` und `CT_R_AM_UMSATZ` aktuell `null`). Bei den 7 EON-Objekten hat `move-to-folder` genau dieses Feld gesetzt. Ob ein `update` mit geändertem `folderAssignment` die Zuordnung übernimmt, ist **nicht verifiziert**. Ein `update` speichert und deployt das Modell neu, das ist ein Eingriff in die Definition. |
+| (c) Endpunkt hinter `objects folders move-to-folder` | `POST /folders/{technicalName}/move-to-folder` verschiebt nur **Ordner** in andere Ordner. Einen generischen Move-Endpunkt für beliebige Objekttypen gibt es im Discovery-Dokument nicht. |
+| (d) UI „Move to folder“ im Data Builder | Funktioniert für alle Objekttypen, auch Analytic und Fact Models. Der interne Endpunkt der UI ist nicht dokumentiert und wurde nicht per Browser beobachtet. |
+
+**Ergebnis:** Über CLI/API gibt es derzeit keinen unterstützten Weg für Analytic Models und Fact Models. Fallback ist die UI (Data Builder oder Repository Explorer: Objekt markieren, „Move to Folder“). Im Code wurde nichts geändert. `move_objects_to_folder` lehnt `analytic-models` und `fact-models` mit einer klaren Meldung ab.
+
+**Was ein Livetest von (b) bräuchte:** ein eigenes Test-Analytic-Model `EON_TEST_AM` auf Basis von `EON_R_KUNDE_AKTUELL`, weil bestehende Modelle (`AD_MCP_R_AM_*`, `CT_*`) nicht angefasst werden dürfen. Danach `update` mit `folderAssignment = Folder_EONDELTA`, dann Rücklesen und Vergleich. Das Testmodell bliebe im Space, weil `DSP_ALLOW_DELETE=false` ist. Deshalb wurde es nicht angelegt.

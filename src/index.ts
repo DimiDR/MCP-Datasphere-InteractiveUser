@@ -83,7 +83,7 @@ function err(e: unknown) {
 
 const server = new McpServer({
   name: "sap-datasphere-interactive-mcp",
-  version: "1.5.0",
+  version: "1.6.0",
 });
 
 const parametersSchema = z
@@ -839,6 +839,9 @@ server.tool(
     try { return text(await cliEditConnection(space_id, connection_name, file_path)); } catch (e) { return err(e); }
   },
 );
+
+// ── Consent and replication flow object messages (read-only) ────────────
+
 server.tool(
   "get_task_consent",
   "Check whether the logged-in user has authorized SAP to run task chains / scheduled data integration tasks on their behalf (GET /dwaas-core/api/v1/tasks/consent). Read-only: never grants or revokes consent. run_task_chain and retry_task_chain run this check first and refuse when consent is missing or expired.",
@@ -847,6 +850,7 @@ server.tool(
     try { return text(await getTaskConsent()); } catch (e) { return err(e); }
   },
 );
+
 server.tool(
   "get_replication_flow_object_messages",
   "Read-only diagnosis of a replication flow: per-object (dataset) status from the status endpoint plus the messages of recent runs (extended task log), with WARNING/ERROR messages separated. Optionally restrict to one log_id. The per-object 'Object log' of the Data Integration Monitor is not available through the documented APIs; the result says so.",
@@ -860,6 +864,7 @@ server.tool(
     try { return text(await getReplicationFlowObjectMessages(space_id, technical_name, { logId: log_id, maxRuns: max_runs })); } catch (e) { return err(e); }
   },
 );
+
 // ── Folders (CLI: objects folders list/create, objects <type> move-to-folder) ──
 
 server.tool(

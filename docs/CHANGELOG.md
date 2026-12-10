@@ -5,6 +5,34 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 [Semantic Versioning](https://semver.org/). Entries before 1.4.0 were reconstructed from the Git history;
 the package version stayed at 1.3.0 during that period, so they are grouped by date.
 
+## [1.6.0] - 2026-12-11
+
+### Added
+- **Connections via CLI** (`src/connections.ts`): `cli_list_connections`, `cli_get_connection`, `cli_validate_connection`
+  (read-only) and `cli_create_connection`, `cli_edit_connection` (write). They use the official CLI commands
+  `spaces connections list|get|validate|create|edit`. The REST tools `list_connections`, `get_connection` and
+  `validate_connection` stay unchanged.
+- **Consent check** (`get_task_consent`, `GET /dwaas-core/api/v1/tasks/consent`): read-only status
+  `CONSENT_GIVEN` / `NO_CONSENT` / `CONSENT_EXPIRED` with a hint to authorize in the profile settings.
+  `run_task_chain` and `retry_task_chain` check it first and refuse before the POST when consent is missing or expired.
+  The MCP never grants consent.
+- **Replication flow object messages** (`get_replication_flow_object_messages`): per-dataset status from the
+  status endpoint plus messages of recent runs (extended task log), with WARNING/ERROR separated; optional `log_id`.
+
+### Security / Safeguards
+- `spaces connections create|edit` accept only `--file-path`, never `--input`, so credentials do not appear on the
+  command line. The payload is snapshotted, checked as JSON object, checked against write prefixes, and for edit its
+  `name` must equal `--name`. Deleting connections is not approved. CLI outputs are masked for credential-like fields.
+
+### Fixed
+- **Replication flow status HTTP 500 for never-run flows**: when the status endpoint fails with
+  `REPLICATIONFLOW_FETCH_STATUS_FAILED` / `Cannot read properties of undefined (reading '0')`, the flow exists and it
+  has no task log, `get_replication_flow_status` returns `status: NEVER_RUN` instead of the error. Other 500s stay errors.
+
+### Known limitation
+- Analytic models and fact models: the tenant discovery (2026.24) has no `move-to-folder` for them. See
+  `docs/Ordner-Analyse-2026-12-10.md`, section 5.
+
 ## [1.5.0] - 2026-12-10
 
 ### Added

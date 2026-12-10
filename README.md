@@ -160,6 +160,27 @@ Examples (chat): "Which replication flows failed yesterday in SP_X?" → `date` 
 
 `search_api_discovery` searches the tenant's OpenAPI discovery document, e.g. `pattern: "replication|metric"` or `schema: "ReplicationFlowStatus"`, to locate endpoints not yet covered by a tool. It returns API metadata only.
 
+## Connections via CLI, consent and replication flow object messages (since 1.6.0)
+
+| Tool | Parameters | Effect |
+|------|------------|--------|
+| `cli_list_connections` | `space_id`, optional `top`, `skip` | Read: `spaces connections list` |
+| `cli_get_connection` | `space_id`, `connection_name` | Read: `spaces connections get` |
+| `cli_validate_connection` | `space_id`, `connection_name` | Read: `spaces connections validate` (live check, changes nothing) |
+| `cli_create_connection` | `space_id`, `type_id`, `file_path` | Write: `spaces connections create` |
+| `cli_edit_connection` | `space_id`, `connection_name`, `file_path` | Write: `spaces connections edit` |
+| `get_task_consent` | – | Read: consent status for task chains / schedules |
+| `get_replication_flow_object_messages` | `space_id`, `technical_name`, optional `log_id`, `max_runs` | Read: dataset status plus run messages |
+
+- Connection credentials are only read from `file_path`. `--input` is rejected by the safeguard, and outputs are masked.
+- Write tools need `DSP_ALLOW_WRITE=true` and the Space in `DSP_ALLOWED_WRITE_SPACES`. Deleting connections is not approved.
+- `run_task_chain` / `retry_task_chain` refuse before starting when `get_task_consent` reports `NO_CONSENT` or
+  `CONSENT_EXPIRED`, with the hint to authorize in the profile settings (Authorized Consent Settings). Consent is never
+  granted by the MCP, although the API offers `POST /dwaas-core/api/v1/tasks/consent`.
+- `get_replication_flow_status` returns `status: NEVER_RUN` instead of HTTP 500 when a flow exists but has no run.
+- The per-object "Object log" of the Data Integration Monitor is not available through the documented APIs; run-level
+  messages are returned.
+
 ## Safeguard configuration
 
 ### Replication object metrics limitation
