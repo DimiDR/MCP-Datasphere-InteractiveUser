@@ -42,6 +42,14 @@ type CallOptions = {
   csrfFrom?: string;
 };
 
+/** HTTP error with the status code, so callers can treat specific backend responses (e.g. never-run flows). */
+export class DspHttpError extends Error {
+  constructor(message: string, readonly status: number, readonly body: string) {
+    super(message);
+    this.name = "DspHttpError";
+  }
+}
+
 async function call(path: string, options: CallOptions = {}): Promise<{ url: string; data: unknown }> {
   const base = options.base ?? config.datasphere.apiUrl;
   const url = `${base}${path}`;
@@ -83,7 +91,7 @@ async function call(path: string, options: CallOptions = {}): Promise<{ url: str
         ? " Hint: running/controlling tasks needs a scoped role with Data Warehouse Data Integration (--U-----) on this Space and, for Interactive Usage, authorized consent (profile settings or `datasphere tasks consent give`)."
         : " Hint: requires a scoped role on this Space (Data Integration -R------ for tasks/replication flows, Data Warehouse Connection for connections) or, for certificates/users, a global administrator role."
       : res.status === 404 ? " Hint: check Space/object/log ID; if the path itself is unknown, set DSP_API_URL to the tenant API host." : "";
-    throw new Error(`Request failed (${res.status}) for ${options.method ?? "GET"} ${url}: ${text.slice(0, 800)}${hint}`);
+    throw new DspHttpError(`Request failed (${res.status}) for ${options.method ?? "GET"} ${url}: ${text.slice(0, 800)}${hint}`, res.status, text.slice(0, 2000));
   }
   try {
     return { url, data: text ? JSON.parse(text) : null };
@@ -151,13 +159,52 @@ export async function listReplicationFlows(spaceId: string) {
   return { url, space_id: spaceId, replication_flows: filterNamedList(config.policy, data, "replication flow") };
 }
 
+/** SAP returns HTTP 500 (REPLICATIONFLOW_FETCH_STATUS_FAILED / "Cannot read properties of undefined (reading '0')") when a flow has no run yet. */
+export function isNeverRunStatusError(error: unknown): boolean {
+  if (!(error instanceof DspHttpError) || error.status !== 500) return false;
+  return /REPLICATIONFLOW_FETCH_STATUS_FAILED|Cannot read properties of undefined \(reading '0'\)/i.test(error.body);
+}
+
 export async function getReplicationFlowStatus(spaceId: string, technicalName: string) {
   assertOperation(config.policy, "read");
   assertObjectName(config.policy, technicalName, "read");
-  const { url, data } = await call(
-    `/dwaas-core/api/v1/spaces/${segment("space", spaceId)}/replication-flows/${segment("object", technicalName)}/status`,
-    { base: tenantBase() },
-  );
+  const url = `${tenantBase()}/dwaas-core/api/v1/spaces/${segment("space", spaceId)}/replication-flows/${segment("object", technicalName)}/status`;
+  let data: unknown;
+  try {
+    ({ data } = await call(
+      `/dwaas-core/api/v1/spaces/${segment("space", spaceId)}/replication-flows/${segment("object", technicalName)}/status`,
+      { base: tenantBase() },
+    ));
+  } catch (error) {
+    if (!isNeverRunStatusError(error)) throw error;
+    // Distinguish "never run" from a real backend failure: the flow must exist and have no task log.
+    let exists: boolean | undefined;
+    try {
+      const list = await listReplicationFlows(spaceId);
+      const rows = Array.isArray(list.replication_flows) ? list.replication_flows : (list.replication_flows as { value?: unknown[] } | null)?.value;
+      exists = Array.isArray(rows)
+        ? rows.some((row) => (typeof row === "string" ? row : (row as { technicalName?: unknown; name?: unknown } | null)?.technicalName ?? (row as { name?: unknown } | null)?.name) === technicalName)
+        : undefined;
+    } catch { exists = undefined; }
+    let runs: number | undefined;
+    try {
+      const history = await getTaskLogHistory(spaceId, technicalName);
+      const logs = Array.isArray(history.logs) ? history.logs : (history.logs as { logs?: unknown[]; value?: unknown[] } | null)?.logs ?? (history.logs as { value?: unknown[] } | null)?.value;
+      runs = Array.isArray(logs) ? logs.length : undefined;
+    } catch { runs = undefined; }
+    if (exists === false) {
+      throw new Error(`Replication flow '${technicalName}' was not found in Space '${spaceId}'.`);
+    }
+    if (runs === 0) {
+      return {
+        url, space_id: spaceId, technical_name: technicalName,
+        status: { status: "NEVER_RUN", datasets: [] },
+        never_run: true,
+        note: "SAP's status endpoint fails with HTTP 500 when a replication flow has no run yet. The flow exists and has no task log, so it is reported as NEVER_RUN instead of an error.",
+      };
+    }
+    throw error;
+  }
   return { url, space_id: spaceId, technical_name: technicalName, status: data };
 }
 
