@@ -1,6 +1,6 @@
 {
   "name": "sap-datasphere-interactive-mcp",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "SAP Datasphere Interactive Usage MCP — OAuth, catalog, analytical/relational OData, CLI runner; stdio (single user) or stateless HTTP with IAS/OIDC, per-user Datasphere identity and multiple tenants",
   "license": "MIT",
   "type": "module",
@@ -9,7 +9,7 @@
     "sap-datasphere-interactive-mcp": "dist/index.js"
   },
   "scripts": {
-    "test": "npm run build && node --test scripts/policy.test.mjs scripts/cli-wrapper.test.mjs scripts/odata.test.mjs scripts/read-policy.test.mjs scripts/monitoring.test.mjs scripts/oauth.test.mjs scripts/counts.test.mjs scripts/tables.test.mjs scripts/cli-cache.test.mjs scripts/object-transform.test.mjs scripts/replication-guard.test.mjs scripts/folders.test.mjs scripts/connections.test.mjs scripts/consent-rf.test.mjs scripts/context.test.mjs scripts/tenants.test.mjs scripts/http.test.mjs scripts/peruser.test.mjs",
+    "test": "npm run build && node --test scripts/policy.test.mjs scripts/cli-wrapper.test.mjs scripts/cli-extended.test.mjs scripts/odata.test.mjs scripts/read-policy.test.mjs scripts/monitoring.test.mjs scripts/oauth.test.mjs scripts/counts.test.mjs scripts/tables.test.mjs scripts/cli-cache.test.mjs scripts/object-transform.test.mjs scripts/replication-guard.test.mjs scripts/folders.test.mjs scripts/connections.test.mjs scripts/consent-rf.test.mjs scripts/context.test.mjs scripts/tenants.test.mjs scripts/http.test.mjs scripts/peruser.test.mjs",
     "build": "tsc",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",

@@ -18,6 +18,8 @@ import { config } from "./config.js";
 import { currentCacheScope, currentContext, currentPolicy, currentTenant, principalHash } from "./context.js";
 import { listTenants, type TenantConfig } from "./tenants.js";
 import { authorizeCli } from "./policy.js";
+import { extendedCliCommand } from "./cli-extended.js";
+import { audit } from "./audit.js";
 import { cacheKey, cliCache, clearCache, clearTenantCache } from "./cache.js";
 import { Semaphore } from "./http.js";
 import { checkedConnectionPayload, checkedObjectPayload, snapshotArgs } from "./object-safeguard.js";
@@ -788,6 +790,16 @@ export async function datasphereCliRun(options: {
   noCache?: boolean;
 }): Promise<CliRunResult> {
   const sanitized = authorizeCli(currentPolicy(), options.args);
+  const extended = extendedCliCommand(sanitized);
+  if (extended) {
+    const ctx = currentContext();
+    // Extended (administration) commands are audited explicitly, in addition to tool_call_start/end.
+    audit({
+      event: "extended_cli_command", level: extended.spec.op === "read" ? "info" : "warn", requestId: ctx.requestId,
+      user: ctx.principal.name ?? ctx.principal.email ?? ctx.principal.id, principalKind: ctx.principal.kind,
+      tenant: ctx.tenant.id, tool: "datasphere_cli_run", command: extended.command, operation: extended.spec.op, args: sanitized,
+    });
+  }
 
   const overHttp = currentContext().transport === "http";
   const cwd = overHttp
@@ -875,7 +887,9 @@ async function executeCli(
       call.cleanup();
     }
     // A failed or timed-out mutation may still have changed backend state.
-    if (sanitized[0] === "objects" && ["create", "update", "delete", "move-to-folder"].includes(sanitized[2])) {
+    const extendedOp = extendedCliCommand(sanitized)?.spec.op;
+    if ((sanitized[0] === "objects" && ["create", "update", "delete", "move-to-folder"].includes(sanitized[2])) ||
+        (extendedOp !== undefined && extendedOp !== "read")) {
       invalidateAfterCliWrite(tenant.id);
     }
   }

@@ -1,9 +1,13 @@
+import { EXTENDED_CLI_ENV, PERMANENTLY_BLOCKED_CLI, extendedCliCommand, permanentlyBlockedCli, type ExtendedCliSpec } from "./cli-extended.js";
+
 /** Fail-closed application safeguard. SAP authorizations still apply independently. */
 export type Operation = "read" | "write" | "delete";
 export type Policy = Readonly<{
   read: boolean;
   write: boolean;
   delete: boolean;
+  /** DSP_ALLOW_EXTENDED_CLI: unlocks the extended CLI commands (cli-extended.ts); read/write/delete still apply. */
+  extendedCli: boolean;
   writeSpaces: readonly string[];
   writeObjectPrefixes: readonly string[];
   readObjectPrefixes: readonly string[];
@@ -37,6 +41,7 @@ export function parsePolicy(env: NodeJS.ProcessEnv): Policy {
     read: boolean("DSP_ALLOW_READ", true),
     write: boolean("DSP_ALLOW_WRITE", false),
     delete: boolean("DSP_ALLOW_DELETE", false),
+    extendedCli: boolean("DSP_ALLOW_EXTENDED_CLI", false),
     writeSpaces: Object.freeze([...new Set(spaces)]),
     writeObjectPrefixes: parsePrefixes("DSP_ALLOW_WRITE_OBJECT_PREFIXES"),
     readObjectPrefixes: parsePrefixes("DSP_ALLOW_READ_OBJECT_PREFIXES"),
@@ -166,6 +171,12 @@ export function authorizeCli(policy: Policy, args: string[]): string[] {
   if (args[0] === "objects" && ["tables", "table", "dwctable", "dwc_table"].includes(args[1])) {
     return deny(`'${args[1]}' is not a Datasphere CLI object type. Use list_table_names for all tables, or objects local-tables list and objects remote-tables list with --space and explicit --top/--skip (default page size 25).`);
   }
+  const blocked = permanentlyBlockedCli(args);
+  if (blocked) {
+    return deny(`'${blocked}' is permanently blocked (also with ${EXTENDED_CLI_ENV}=true): ${PERMANENTLY_BLOCKED_CLI[blocked]}`);
+  }
+  const extended = extendedCliCommand(args);
+  if (extended) return authorizeExtendedCli(policy, args, extended.command, extended.spec);
   const objects = args[0] === "objects" && objectTypes.has(args[1]);
   const spaces = args[0] === "spaces";
   if (args[0] === "spaces" && args[1] === "connections") return authorizeConnectionsCli(policy, args);
@@ -174,7 +185,7 @@ export function authorizeCli(policy: Policy, args: string[]): string[] {
   if (move && !movable.has(args[1])) return deny(`objects ${args[1]} has no move-to-folder command.`);
   if (!(objects && ["list", "read", "create", "update", "delete"].includes(action)) && !move &&
       !(spaces && ["list", "read"].includes(action))) {
-    return deny("command is not approved. Use objects <type> list/read/create/update/delete/move-to-folder or spaces list/read.");
+    return deny(`command is not approved. Use objects <type> list/read/create/update/delete/move-to-folder or spaces list/read, or an extended command of the CLI discovery 2026.24 (users, global-roles, scoped-roles, dbusers, spaces create/save/delete/users, spaces connections delete, marketplace, catalog, configuration, tasks, job-status, workload, objects packages export) with ${EXTENDED_CLI_ENV}=true.`);
   }
   const operation: Operation = action === "delete" ? "delete" : ["create", "update", "move-to-folder"].includes(action) ? "write" : "read";
   const valueFlags = new Set(["--space"]);
@@ -311,5 +322,75 @@ function authorizeConnectionsCli(policy: Policy, args: string[]): string[] {
   }
   if (operation === "write" && !output.includes("--file-path")) return deny(`spaces connections ${action} requires --file-path.`);
   if (action === "create" && !output.includes("--type-id")) return deny("spaces connections create requires --type-id.");
+  return output;
+}
+
+const SPACE_ID = /^[A-Za-z0-9_]+$/;
+/** Options whose value is a single Space ID or a comma-separated list of Space IDs. */
+const SPACE_FLAGS = new Set(["--space", "--space-id"]);
+const SPACE_LIST_FLAGS = new Set(["--spaces"]);
+/** Options naming repository objects (object name prefixes apply). */
+const OBJECT_NAME_FLAGS = new Set(["--technical-name", "--object", "--objectname"]);
+/** Commands whose payloads can carry credentials: payload only via --file-path, never on the command line. */
+const CREDENTIAL_GROUPS = ["dbusers ", "spaces connections "];
+
+/**
+ * Extended CLI commands (cli-extended.ts). Order of gates: DSP_ALLOW_EXTENDED_CLI, exact option allowlist from
+ * the CLI help, then the operation switch (DSP_ALLOW_READ / WRITE / DELETE). Space-bound writes and deletes also
+ * need every Space in DSP_ALLOWED_WRITE_SPACES; tenant-wide commands (users, roles, marketplace, ...) have no
+ * Space and need only the operation switch. Object name prefixes apply to --technical-name/--object/--name.
+ */
+export function authorizeExtendedCli(policy: Policy, args: string[], command: string, spec: ExtendedCliSpec): string[] {
+  const deny = (message: string): never => { throw new Error(`Safeguard: ${message}`); };
+  if (!policy.extendedCli) {
+    return deny(`command '${command}' is not approved: extended CLI commands are locked by ${EXTENDED_CLI_ENV}=false. Set ${EXTENDED_CLI_ENV}=true in .env (tenants.json: policy.allowExtendedCli); writes additionally need DSP_ALLOW_WRITE=true, deletes DSP_ALLOW_DELETE=true, and over HTTP the admin role.`);
+  }
+  const words = command.split(" ").length;
+  const valueFlags = new Set(spec.values);
+  const boolFlags = new Set(spec.bools);
+  const credentials = CREDENTIAL_GROUPS.some((g) => `${command} `.startsWith(g));
+  const output = args.slice(0, words);
+  const seen = new Set<string>();
+  const spaces: string[] = [];
+  const names: string[] = [];
+  for (let i = words; i < args.length; i++) {
+    const token = args[i];
+    const eq = token.indexOf("=");
+    const rawFlag = eq < 0 ? token : token.slice(0, eq);
+    // Short options are command-dependent; only the unambiguous Space alias is accepted.
+    const flag = rawFlag === "-y" && valueFlags.has("--space") ? "--space" : rawFlag;
+    if ((flag === "--input" || flag === "-i") && credentials) {
+      return deny(`${command} payloads must be passed with --file-path (credentials must not appear on the command line).`);
+    }
+    if (seen.has(flag)) return deny(`duplicate option ${flag}.`);
+    seen.add(flag);
+    if (boolFlags.has(flag) && eq < 0) { output.push(flag); continue; }
+    if (!valueFlags.has(flag)) {
+      const allowed = [...valueFlags, ...boolFlags];
+      return deny(`unsupported option ${rawFlag} for ${command}; use the documented long options (${allowed.length ? allowed.join(", ") : "none"}).`);
+    }
+    const value = eq < 0 ? args[++i] : token.slice(eq + 1);
+    if (!value || (value.startsWith("-") && flag !== "--file-path")) return deny(`missing value for ${flag}.`);
+    if (SPACE_FLAGS.has(flag)) {
+      if (!SPACE_ID.test(value)) return deny("invalid technical Space ID.");
+      spaces.push(value);
+    }
+    if (SPACE_LIST_FLAGS.has(flag)) {
+      const list = value.split(",").map((s) => s.trim());
+      if (list.some((s) => !SPACE_ID.test(s))) return deny(`${flag} must be comma-separated technical Space IDs.`);
+      spaces.push(...list);
+    }
+    if (flag === "--accept" && !/^application\/[A-Za-z0-9.+-]+$/.test(value)) return deny("invalid --accept media type.");
+    if (OBJECT_NAME_FLAGS.has(flag) || (flag === "--name" && command.startsWith("spaces connections "))) names.push(value);
+    output.push(flag, value);
+  }
+  const spaceFlag = spec.values.find((f) => SPACE_FLAGS.has(f) || SPACE_LIST_FLAGS.has(f));
+  if (spaceFlag && !spaces.length) return deny(`explicit ${spaceFlag} is required; CLI defaults are not used.`);
+  const operation: Operation = spec.op;
+  if (!policy[operation]) return deny(`${operation} disabled by DSP_ALLOW_${operation.toUpperCase()} (extended CLI command '${command}').`);
+  if (operation !== "read") for (const space of spaces) assertOperation(policy, operation, space);
+  for (const name of names) assertObjectName(policy, name, operation === "read" ? "read" : "write");
+  // Deletes run non-interactively: the CLI would otherwise wait for a confirmation prompt until the timeout.
+  if (operation === "delete" && boolFlags.has("--force") && !output.includes("--force")) output.push("--force");
   return output;
 }

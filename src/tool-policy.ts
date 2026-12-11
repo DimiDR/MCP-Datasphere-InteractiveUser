@@ -1,5 +1,6 @@
 import type { Scope } from "./context.js";
 import type { Policy } from "./policy.js";
+import { extendedCliCommand } from "./cli-extended.js";
 
 /**
  * Central tool -> scope matrix (pattern: ARC-1 ACTION_POLICY). Every registered tool must have an entry;
@@ -83,6 +84,14 @@ const CLI_WRITE_ACTIONS = new Set(["create", "update", "move-to-folder", "edit"]
 /** Scopes a datasphere_cli_run argument list needs beyond `read`. */
 export function cliArgsScopes(args: unknown): Scope[] {
   if (!Array.isArray(args)) return [];
+  // Extended CLI commands (users, roles, dbusers, marketplace, tasks, ...) always need "admin", plus the
+  // operation scope for writes and deletes. Checked first: spaces connections delete is an extended command.
+  const extended = extendedCliCommand(args);
+  if (extended) {
+    if (extended.spec.op === "delete") return ["admin", "delete"];
+    if (extended.spec.op === "write") return ["admin", "write"];
+    return ["admin"];
+  }
   const [group, second, third] = args.map((a) => (typeof a === "string" ? a : ""));
   if (group === "spaces" && second === "connections") {
     return CLI_WRITE_ACTIONS.has(third) ? ["write", "connections"] : [];
@@ -98,7 +107,7 @@ export function cliArgsScopes(args: unknown): Scope[] {
 export function toolMayWrite(name: string, args: Record<string, unknown> | undefined): boolean {
   const scope = toolScope(name);
   if (scope !== "read" && scope !== "admin") return true;
-  if (name === "datasphere_cli_run") return cliArgsScopes(args?.args).length > 0;
+  if (name === "datasphere_cli_run") return cliArgsScopes(args?.args).some((s) => s !== "admin");
   return false;
 }
 
@@ -135,5 +144,7 @@ export function effectivePolicy(input: EffectivePolicyInput): Policy {
     read: base.read && has.has("read"),
     write: base.write && has.has(writeScope) && !locked,
     delete: base.delete && has.has("delete") && !locked,
+    // Extended CLI commands are administration: tenant switch AND the admin scope (roles only narrow).
+    extendedCli: base.extendedCli && has.has("admin"),
   });
 }

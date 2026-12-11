@@ -37,6 +37,8 @@ const tenantSchema = z.object({
     allowRead: z.boolean().optional(),
     allowWrite: z.boolean().optional(),
     allowDelete: z.boolean().optional(),
+    /** DSP_ALLOW_EXTENDED_CLI for this tenant (default false). */
+    allowExtendedCli: z.boolean().optional(),
     writeSpaces: spaceList.optional(),
     writeObjectPrefixes: prefixList.optional(),
     readObjectPrefixes: prefixList.optional(),
@@ -111,6 +113,7 @@ export function buildTenant(entry: TenantFileEntry, baseDir: string, root = conf
     DSP_ALLOW_READ: String(p.allowRead ?? true),
     DSP_ALLOW_WRITE: String(p.allowWrite ?? false),
     DSP_ALLOW_DELETE: String(p.allowDelete ?? false),
+    DSP_ALLOW_EXTENDED_CLI: String(p.allowExtendedCli ?? false),
     DSP_ALLOWED_WRITE_SPACES: (p.writeSpaces ?? []).join(","),
     DSP_ALLOW_WRITE_OBJECT_PREFIXES: (p.writeObjectPrefixes ?? []).join(","),
     DSP_ALLOW_READ_OBJECT_PREFIXES: (p.readObjectPrefixes ?? []).join(","),

@@ -17,7 +17,8 @@ export type AuditEventName =
   | "connect_completed"
   | "connect_failed"
   | "consent_missing"
-  | "logout";
+  | "logout"
+  | "extended_cli_command";
 
 export type AuditEvent = {
   event: AuditEventName;

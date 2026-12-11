@@ -198,3 +198,27 @@ test("a fetch running during a prefix clear does not repopulate the cleared tena
   assert.equal((await cache.getOrFetch("a:u:k", async () => "fresh")).value, "fresh");
   assert.equal((await cache.getOrFetch("a:u:k", async () => "unused")).cache_hit, true);
 });
+
+// ── 2.2.0 extended CLI commands (details: cli-extended.test.mjs) ────────────
+
+test("extended CLI commands are locked by DSP_ALLOW_EXTENDED_CLI and keep read/write/delete gating", () => {
+  const locked = parsePolicy({ DSP_ALLOW_WRITE: "true", DSP_ALLOW_DELETE: "true", DSP_ALLOWED_WRITE_SPACES: "DEV" });
+  for (const args of [["users", "list"], ["dbusers", "list", "--space", "DEV"], ["spaces", "create", "--file-path", "s.json"], ["spaces", "connections", "delete", "--space", "DEV", "--name", "C"], ["objects", "packages", "export", "--space", "DEV", "--technical-name", "P"], ["marketplace", "providers", "list"], ["tasks", "consent", "give"]]) {
+    assert.throws(() => authorizeCli(locked, args), /not approved.*DSP_ALLOW_EXTENDED_CLI=false/);
+  }
+  const ro = parsePolicy({ DSP_ALLOW_EXTENDED_CLI: "true" });
+  const rw = parsePolicy({ DSP_ALLOW_EXTENDED_CLI: "true", DSP_ALLOW_WRITE: "true", DSP_ALLOWED_WRITE_SPACES: "DEV" });
+  const rwd = parsePolicy({ DSP_ALLOW_EXTENDED_CLI: "true", DSP_ALLOW_WRITE: "true", DSP_ALLOW_DELETE: "true", DSP_ALLOWED_WRITE_SPACES: "DEV" });
+  assert.deepEqual(authorizeCli(ro, ["users", "list"]), ["users", "list"]);
+  assert.throws(() => authorizeCli(ro, ["spaces", "create", "--file-path", "s.json"]), /write disabled by DSP_ALLOW_WRITE/);
+  assert.deepEqual(authorizeCli(rw, ["spaces", "create", "--file-path", "s.json"]), ["spaces", "create", "--file-path", "s.json"]);
+  assert.throws(() => authorizeCli(rw, ["spaces", "delete", "--space", "DEV"]), /delete disabled by DSP_ALLOW_DELETE/);
+  assert.deepEqual(authorizeCli(rwd, ["spaces", "delete", "--space", "DEV"]), ["spaces", "delete", "--space", "DEV", "--force"]);
+  assert.throws(() => authorizeCli(rwd, ["spaces", "delete", "--space", "PROD"]), /not in DSP_ALLOWED_WRITE_SPACES/);
+  for (const args of [["login"], ["logout"], ["config", "secrets", "show"], ["config", "host", "set", "x"], ["config", "cache", "clean"]]) {
+    assert.throws(() => authorizeCli(rwd, args), /permanently blocked/);
+  }
+  assert.deepEqual(cliArgsScopes(["users", "list"]), ["admin"]);
+  assert.deepEqual(cliArgsScopes(["users", "delete", "--users", "A"]), ["admin", "delete"]);
+  assert.deepEqual(cliArgsScopes(["tasks", "chains", "run", "--space", "DEV", "--object", "C"]), ["admin", "write"]);
+});
