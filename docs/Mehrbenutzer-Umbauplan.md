@@ -1,6 +1,6 @@
 # Mehrbenutzer-/Mehrsystem-Umbauplan für den Datasphere-MCP
 
-Stand: 11.12.2026 (MEZ) · Analyse ohne Codeänderung · Repo: `MCP-Datasphere-InteractiveUser` v1.6.0
+Stand: 11.12.2026 (MEZ) · Fortschreibung 11.12.2026 nach Antworten von Dimitri zu 6.5 · Analyse ohne Codeänderung · Repo: `MCP-Datasphere-InteractiveUser` v1.6.0
 Vergleich: ARC-1 (`C:\Users\rybak\Downloads\Apps\arc-1`, `package.json` und `mta.yaml` stehen auf **1.12.0**, Git `3854d7c2`; gefragt war v1.11.0)
 
 > **Kurzfazit:** Der Datasphere-MCP ist heute ein **Ein-Personen-Werkzeug** (stdio, ein Token, ein Tenant, ein Policy-Satz pro Prozess). Für Mehrbenutzer und mehrere Systeme muss er in drei Dingen umgebaut werden: **Transport + MCP-Authentifizierung**, **Identität pro Aufruf** (Token-Tresor statt `.token.json`) und **Konfiguration pro Tenant** statt `.env`-Singleton. ARC-1 liefert dafür ein gutes Vorbild für Transport, Auth, Policy, Audit und Deployment. **Nicht** übertragbar ist der SAP-Anbindungsteil (Cloud Connector, Destination Service, ADT): Datasphere hat eigene OAuth-Clients, und die Pro-Benutzer-Weitergabe ist dort nur teilweise dokumentiert (siehe Abschnitt 6).
@@ -62,6 +62,14 @@ Pfade relativ zu `arc-1\`.
 4. **Tenant-Auswahl:** Standard **gepinnte Route** `/t/<tenant>/mcp` (Tools ohne `tenant`-Parameter, Schreiben möglich). Optional **aggregierte Route** `/multi/mcp` mit Pflichtparameter `tenant`, **nur lesend** – genau das Muster aus ADR-0005/0006/0010 von ARC-1 (Schutz vor „falsches System beschrieben“). stdio: ein Tenant über Profil.
 5. **Berechtigung = Server-Obergrenze ∧ Rolle/Scope des Benutzers ∧ Datasphere-Rechte** (dreistufig wie ARC-1). Datasphere bleibt die letzte Instanz (Scoped Roles des Benutzers), die MCP-Policy ist nur eine zusätzliche Obergrenze.
 6. **Token-Tresor** (verschlüsselt) statt `.token.json`; pro Aufruf kurzlebige Access-Tokens; die CLI bekommt **nur den Access-Token** (siehe 3.3).
+7. **Gewählter Hauptweg für die Datasphere-Identität (nach Dimitris Antworten, 6.5): Interactive Usage, Authorization Code pro Benutzer über IAS** (Option A in 3.4).
+   - Der MCP-Login (Schicht A) läuft ebenfalls über IAS als OIDC.
+   - Der SAML-Bearer-Weg (Option B) ist **optional und geparkt**, bis eine Freigabe vorliegt.
+8. **Gleicher IAS = SSO wahrscheinlich:**
+   - Der Benutzer meldet sich am MCP über IAS an.
+   - Beim `/connect`-Flow für Datasphere ist seine IAS-Sitzung meist noch aktiv, deshalb läuft die zweite Anmeldung voraussichtlich ohne Passworteingabe durch.
+   - Das muss im Test mit zwei echten Benutzern bestätigt werden.
+   - Ein gegenseitiger Austausch der beiden Tokens ohne Browser ist damit **nicht** belegt. Geplant ist daher weiter der klassische Authorization-Code-Flow für Datasphere.
 
 ### 3.2 Diagramm
 
@@ -93,12 +101,12 @@ flowchart LR
     CTX --> AUDIT
   end
 
-  C1 -->|"Bearer (IAS/XSUAA)"| EDGE
+  C1 -->|"Bearer (IAS OIDC)"| EDGE
   C2 -->|"Bearer"| EDGE
   C3 -->|"API-Key"| EDGE
 
-  VAULT -->|"Authorization Code je Benutzer (Interactive Usage)"| IDP["IdP / IAS des Datasphere-Tenants"]
-  VAULT -.->|"Variante: SAML-Bearer (API Access)"| TOK["Datasphere OAuth2SAML Token URL"]
+  VAULT -->|"Hauptweg: Authorization Code je Benutzer (Interactive Usage, IAS)"| IDP["IAS (gemeinsam für Datasphere und MCP-Login)"]
+  VAULT -.->|"Optional, geparkt: SAML-Bearer (API Access)"| TOK["Datasphere OAuth2SAML Token URL"]
   REST --> DSP1["Datasphere Tenant DEV"]
   REST --> DSP2["Datasphere Tenant PROD"]
   CLI --> DSP1
@@ -122,13 +130,13 @@ Belege: SAP-Hilfe „Consuming Data Exposed by SAP Datasphere“ / „Create OAu
 
 | Option | Funktionsweise | Pro Benutzer? | Eignung für den MCP |
 |---|---|---|---|
-| **A. Authorization Code, OAuth-Client „Interactive Usage“** (Ist-Zustand) | Ein Client pro Tenant (Client-ID/Secret, Redirect-URI); **jeder Benutzer** meldet sich einmal am IdP an und erhält **eigene** Access-/Refresh-Tokens. Refresh-Token standardmäßig 30 Tage (laut KBA bis 180 Tage einstellbar) | **Ja** | **Empfohlen für Phase 3.** Server wird Confidential Client: Redirect-URI `https://<mcp-host>/callback` am Client eintragen, pro Benutzer einmaliger `/connect`-Flow, Tokens im Tresor |
-| **B. SAML-2.0-Bearer, Client „API Access“** | Vertrauter IdP (Trusted Identity Provider in App Integration); der Aufrufer legt eine SAML-Assertion für den Benutzer vor und tauscht sie an der `OAuth2SAMLTokenURL` (Audience `OAuth2SAMLAudience`) gegen ein Access-Token. Im SAP-Beispiel als BTP-Destination `OAuth2SAMLBearerAssertion` | **Ja, ohne erneute Anmeldung** | **Attraktiv** (kein Refresh-Token-Tresor), aber: Dokumentiert für Consumption-APIs (Zugriffsbereich „Data Export Service“). **Unklar**, ob das Token auch `dwaas-core`-REST und CLI-Befehle (Objekte, Monitoring) abdeckt → **PoC nötig** |
+| **A. Authorization Code, OAuth-Client „Interactive Usage“** (Ist-Zustand) | Ein Client pro Tenant (Client-ID/Secret, Redirect-URI); **jeder Benutzer** meldet sich einmal am IdP an und erhält **eigene** Access-/Refresh-Tokens. Refresh-Token standardmäßig 30 Tage (laut KBA bis 180 Tage einstellbar) | **Ja** | **Gewählter Hauptweg.** Von Dimitri bestätigt: ein Interactive-Usage-Client mit HTTPS-Redirect auf den Server ist erlaubt. Server wird Confidential Client: Redirect-URI `https://<mcp-host>/callback` am Client eintragen, pro Benutzer einmaliger `/connect`-Flow, Tokens im Tresor |
+| **B. SAML-2.0-Bearer, Client „API Access“** | Vertrauter IdP (Trusted Identity Provider in App Integration); der Aufrufer legt eine SAML-Assertion für den Benutzer vor und tauscht sie an der `OAuth2SAMLTokenURL` (Audience `OAuth2SAMLAudience`) gegen ein Access-Token. Im SAP-Beispiel als BTP-Destination `OAuth2SAMLBearerAssertion` | **Ja, ohne erneute Anmeldung** | **Optional, geparkt** (Freigabe unbekannt; Dimitri: „weiß ich nicht“; kein Refresh-Token-Tresor), aber: Dokumentiert für Consumption-APIs (Zugriffsbereich „Data Export Service“). **Unklar**, ob das Token auch `dwaas-core`-REST und CLI-Befehle (Objekte, Monitoring) abdeckt → **PoC nötig** |
 | **C. Technischer Benutzer, Client Credentials** | Client mit Purpose „Technical User“ | **Nein** (ein fester Benutzer; Data Access Controls greifen mit dessen ID) | Nur als **bewusst deklarierter, geteilter** Modus (wie ARC-1 „shared Basic“, ADR-0007) für Automatisierung, schreibgeschützt |
 | **D. „API Access“ + Client Credentials** | – | – | Laut KBA 3533410 **nicht** für Datasphere-Objekte nutzbar (nur SCIM) → ausschließen |
 | **E. Token-Austausch (XSUAA `jwt-bearer`, BTP-Destination `OAuth2UserTokenExchange`)** | Benutzer-JWT eines XSUAA/IAS gegen Token des Ziel-XSUAA tauschen | in der Theorie ja | **Nicht belegt** für Datasphere: Der OAuth-Client lebt im SAP-verwalteten Tenant-XSUAA, nicht in einer eigenen BTP-Subaccount-Instanz. Die dokumentierten Wege sind A und B. Als offene Frage an SAP/den Tenant-Admin führen |
 
-**Prinzipalpropagation über IAS:** Wenn Datasphere und der MCP denselben IAS/IdP nutzen, ist das *Identitätsmapping* einfach (gleicher `sub`/E-Mail/Benutzername). Der MCP-Aufrufer ist dann per OIDC (IAS) authentifiziert, und:
+**Principal Propagation über IAS:** Datasphere und der MCP-Login nutzen denselben IAS (**bestätigt von Dimitri**). Das *Identitätsmapping* ist dadurch einfach (gleicher `sub`/E-Mail/Benutzername), und der MCP-Login kann per IAS/OIDC erfolgen. Der MCP-Aufrufer ist dann per OIDC (IAS) authentifiziert, und:
 - bei **A** wird die Bindung „MCP-Principal ↔ Datasphere-Benutzer“ beim `/connect`-Flow erzeugt (State enthält den signierten MCP-Principal; Rückkehr liefert Datasphere-Token; Claim `user_name`/`email` wird gegen den MCP-Principal geprüft und im Audit festgehalten);
 - bei **B** erzeugt der MCP selbst die Assertion (Vorbild: ARC-1 `src/server/saml-bearer-client.ts`, ADR-0011: signierter Assertion-Aussteller mit lokalem RSA-Schlüssel, NameID aus einem **unveränderlichen** Claim; in Datasphere als Trusted IdP hinterlegen).
 
@@ -158,22 +166,42 @@ Hinweis zu **Consent für Task Chains:** Die Einwilligung (`/dwaas-core/api/v1/t
 
 ---
 
-## 5. Phasen und grober Aufwand
+## 5. Phasen und Aufwand (neu gefasst nach Dimitris Hinweis)
 
-Aufwand in Personentagen (PT), grob, ohne Abstimmung mit dem Tenant-Admin und ohne Review/Security-Test.
+> **Hinweis zur alten Angabe:** Die frühere Summe **25–36 Personentage** war eine **klassische Schätzung für manuelle Entwicklung** (Planung, Schreiben, Testen und Review von Hand). Da der Code mit KI gebaut wird (Grok Bot + Claude Code), ist die **reine Bauzeit** deutlich kürzer. Der Kalenderplan wird dagegen vor allem durch **externe Abhängigkeiten** bestimmt (Tenant-Admin, IAS, Testbenutzer, BTP/Sicherheit), die wir nicht steuern. Deshalb ist der Aufwand hier in zwei Teile getrennt.
 
-| Phase | Inhalt | Ergebnis | Aufwand |
+### 5a. KI-Bauzeit pro Phase (Arbeitstage)
+
+Enthalten: Code, Unit-Tests, Build und lokale Verifikation. Nicht enthalten sind Wartezeiten auf Dritte und Freigaben.
+
+| Phase | Inhalt | Ergebnis | KI-Bauzeit |
 |---|---|---|---|
-| **0 – Entkoppeln** | `RequestContext`, Modul-Globals entfernen (`config`, `memoryToken`, `refreshInFlight`, Cache-Instanzen, Policy), Cache-Schlüssel mit Tenant/Principal, Tests | Single-User-Verhalten unverändert (alle 64 Tests grün), aber kontextfähig | 4–6 PT |
-| **1 – Multi-Tenant (stdio)** | `tenants.json`, Tenant-Profile, `tenant`-Parameter (optional, Default), Policy je Tenant, CLI-Home je Tenant | Mehrere Datasphere-Systeme im selben Prozess, weiterhin 1 Benutzer | 3–4 PT |
-| **2 – HTTP + Schicht A** | Streamable HTTP stateless, API-Key/OIDC (+ optional XSUAA via `@arc-mcp/xsuaa-auth`), Rollenprofile, Audit, Rate-Limit, gepinnte Routen `/t/<tenant>/mcp`, `/health` | Mehrere Benutzer an einem Server, **noch mit einem gemeinsamen Datasphere-Token** pro Tenant (nur read-only freigeben!) | 6–8 PT |
-| **3 – Datasphere-Identität pro Benutzer** | Token-Tresor (Verschlüsselung, Persistenz), `/connect` + `/callback` (Authorization Code + PKCE), Single-Flight pro Schlüssel, CLI-Runner pro Aufruf (nur Access-Token, temp-HOME, faire Warteschlange), Consent-Prüfung pro Benutzer | Echte Pro-Benutzer-Rechte, Audit in Datasphere zeigt den Benutzer | 8–12 PT |
-| **4 – Variante SAML-Bearer (PoC)** | Trusted IdP + API-Access-Client am Tenant, Assertion-Aussteller (Vorbild ARC-1 ADR-0011), Test gegen OData **und** `dwaas-core`/CLI | Entscheidung A vs. B; falls B trägt: kein Refresh-Token-Tresor nötig | 5–8 PT (inkl. Tenant-Admin-Zeit) |
-| **5 – Betrieb** | Dockerfile, `mta.yaml`/`xs-security.json`, Healthcheck, Secrets-Anbindung (BTP Credential Store o. Ä.), Betriebs-/Sicherheitsdoku, CI | Deployable Image / CF-App | 4–6 PT |
-| **6 – optional: REST statt CLI** | Discovery-getriebener REST-Runner (Objects, Folders, Connections, Spaces), CLI nur noch Fallback | Kein Prozessstart, keine Secrets-Dateien, kein CLI-Concurrency-Limit | 10–15 PT |
-| **Summe Kern (0–3 + 5)** | | Produktionsfähiger Mehrbenutzer-/Mehrsystem-Server | **ca. 25–36 PT**, mit Phase 4 und 6 bis ca. 60 PT |
+| **0 – Entkoppeln** | `RequestContext`, Modul-Globals entfernen (`config`, `memoryToken`, `refreshInFlight`, Cache-Instanzen, Policy), Cache-Schlüssel mit Tenant/Principal, Tests | Single-User-Verhalten unverändert (64 Tests grün), aber kontextfähig | 0,25–0,5 Tage |
+| **1 – Multi-Tenant (stdio)** | `tenants.json`, Tenant-Profile, `tenant`-Parameter (optional, Default), Policy je Tenant, CLI-Home je Tenant | Mehrere Datasphere-Systeme im selben Prozess, weiterhin 1 Benutzer | 0,25–0,5 Tage |
+| **2 – HTTP + Schicht A (IAS/OIDC)** | Streamable HTTP stateless, IAS/OIDC als Hauptweg (Audience-Prüfung), API-Key für Automation, optional XSUAA, Rollenprofile, Audit, Rate-Limit, gepinnte Routen `/t/<tenant>/mcp`, `/health` | Mehrere Benutzer an einem Server, **noch mit einem gemeinsamen Datasphere-Token** pro Tenant (nur read-only freigeben!) | 0,5–1 Tag |
+| **3 – Datasphere-Identität pro Benutzer (Interactive Usage / Authorization Code über IAS)** | Token-Tresor (Verschlüsselung, Persistenz), `/connect` + `/callback` (Authorization Code + PKCE, signierter `state`, Bindung an den IAS-Principal), Single-Flight pro Schlüssel, CLI-Runner pro Aufruf (nur Access-Token, temp-HOME, faire Warteschlange), Consent-Prüfung pro Benutzer | Echte Pro-Benutzer-Rechte, Audit in Datasphere zeigt den Benutzer | 0,5–1 Tag |
+| **5 – Betrieb** | Dockerfile, `mta.yaml`/`xs-security.json`, Healthcheck, Secrets-Anbindung (BTP Credential Store o. Ä.), Betriebs-/Sicherheitsdoku, CI | Deployable Image / CF-App | 0,5–1 Tag |
+| **Summe Kern (0–3 + 5)** | | Produktionsfähiger Mehrbenutzer-/Mehrsystem-Server (Hauptweg Interactive Usage) | **ca. 2–4 Arbeitstage** (Kerncode inkl. Unit-Tests laut Vorgabe etwa 1–3 Tage; die Obergrenze deckt Integrationsprobleme bei den OAuth-/IAS-Flows ab) |
+| **6 – optional: REST statt CLI** | Discovery-getriebener REST-Runner (Objects, Folders, Connections, Spaces), CLI nur noch Fallback | Kein Prozessstart, keine Secrets-Dateien, kein CLI-Concurrency-Limit | **einige weitere Tage** (ca. 2–4) |
+| **4 – optional, geparkt: SAML-Bearer-PoC** | Trusted IdP + API-Access-Client am Tenant, Assertion-Aussteller (Vorbild ARC-1 ADR-0011), Test gegen OData **und** `dwaas-core`/CLI | Falls er trägt: kein Refresh-Token-Tresor nötig. **Nur bei Freigabe**; der Hauptweg hängt nicht davon ab | ca. 1–2 Tage Bau/Test (nach Freigabe) |
 
-Empfohlene Reihenfolge: 0 → 1 → (parallel) 4-PoC → 2 → 3 → 5. Phase 2 darf **nicht** ohne Phase 3 mit Schreibrechten produktiv gehen.
+Empfohlene Reihenfolge: 0 → 1 → 2 → 3 → 5, Phase 6 danach, Phase 4 nur wenn freigegeben. Phase 2 darf **nicht** ohne Phase 3 mit Schreibrechten produktiv gehen.
+
+### 5b. Externe Abhängigkeiten und Vorlaufzeiten (nicht von uns steuerbar)
+
+Die Vorlaufzeiten sind **Schätzungen** und hängen von den zuständigen Personen ab. Sie laufen teilweise parallel zur Bauzeit und bestimmen den realen Kalenderplan.
+
+| Abhängigkeit | Wofür nötig | Wer | Vorlauf (geschätzt) |
+|---|---|---|---|
+| **Tenant-Admin legt den Interactive-Usage-OAuth-Client an** und trägt die HTTPS-Redirect-URI des Servers ein (laut Dimitri erlaubt: **ja**) | Phase 3 (`/connect`, `/callback`) | Datasphere DW-Administrator | Tage bis 1–2 Wochen |
+| **IAS-Anwendung bzw. OIDC-Client für die MCP-Auth** (Redirect-URIs der MCP-Clients, Audience, Gruppen/Rollen für viewer/developer/admin) | Phase 2 | IAS-Admin | Tage bis 1–2 Wochen |
+| **Mindestens 2 echte Testbenutzer mit unterschiedlichen Rechten** (z. B. einer mit, einer ohne Schreibrecht, verschiedene Spaces/Data Access Controls) | Lecktests für Caches, Token-Tresor und Consent; SSO-Prüfung | Datasphere-/IAS-Admin | Tage |
+| **BTP-CF-Space/Deployment und Security-Review** (Subaccount, XSUAA/Credential Store falls genutzt, Freigabe des öffentlichen Endpunkts) | Phase 5, Produktivgang | BTP-Admin, Security | Tage bis Wochen |
+| **SAML-Bearer-Freigabe** (unbekannt) | nur Phase 4 | offen | offen; Phase 4 bleibt geparkt |
+
+**Realistischer Kalenderplan:**
+- Die **Bauzeit** für den Kern liegt bei etwa **2–4 Arbeitstagen**.
+- Die **Gesamtdauer bis zum produktiven Mehrbenutzerbetrieb** hängt von 5b ab. Liefern Admin- und Security-Aufgaben innerhalb von etwa 1–2 Wochen, ist das Ziel realistisch. Das hängt aber nicht von uns ab.
 
 ---
 
@@ -181,7 +209,7 @@ Empfohlene Reihenfolge: 0 → 1 → (parallel) 4-PoC → 2 → 3 → 5. Phase 2 
 
 ### 6.1 OAuth-Client-Typen und Pro-Benutzer-Identität
 - **Welcher Client-Typ trägt CLI + dwaas-core-APIs pro Benutzer?** Dokumentiert sind *Interactive Usage* (Authorization Code, pro Benutzer) und *API Access + SAML2.0 Bearer* (Zugriff „Data Export Service“). Ob Letzteres für Objekt-/Monitoring-/Connection-Endpunkte gilt, ist **nicht belegt** → PoC in Phase 4. *Technical User* ist kein Pro-Benutzer-Modus (Data Access Controls laufen unter der Client-Benutzer-ID).
-- **Ein Client für alle Benutzer?** Beim Authorization Code reicht ein Client je Tenant; die Redirect-URI muss auf den MCP-Server zeigen (HTTPS). Offen: erlaubt der Tenant mehrere Redirect-URIs (lokal **und** Server), und wer (DW-Administrator) legt den Client an? Das Client-Secret liegt dann serverseitig, nicht auf den Benutzerrechnern.
+- **Ein Client für alle Benutzer?** Beim Authorization Code reicht ein Client je Tenant; die Redirect-URI muss auf den MCP-Server zeigen (HTTPS). **Beantwortet:** Ein Interactive-Usage-Client mit HTTPS-Redirect auf den Server ist erlaubt. Offen bleibt nur, ob der Tenant mehrere Redirect-URIs (lokal **und** Server) erlaubt. Das Client-Secret liegt dann serverseitig, nicht auf den Benutzerrechnern.
 - **Refresh-Token-Laufzeit:** 30 Tage Standard, laut KBA bis 180 Tage einstellbar (Tenant-Admin). Danach muss der Benutzer neu verbinden → Fehlercode `RECONNECT_REQUIRED` und Link statt stillem Fehler.
 - **Token-Austausch (XSUAA `jwt-bearer`, `OAuth2UserTokenExchange`):** für Datasphere nicht dokumentiert (siehe 3.4, Option E). Nicht einplanen, bevor SAP das bestätigt.
 - **Identitäts-Mapping:** MCP-Principal (IAS `sub`/E-Mail) ↔ Datasphere-Benutzer. Wenn beide denselben IdP haben, per Claim prüfbar; sonst kann ein Benutzer ein fremdes Datasphere-Konto verbinden. Gegenmaßnahme: `state` an den MCP-Principal binden, Datasphere-Benutzerclaim gegen Erwartung prüfen, jedes `connect` auditieren.
@@ -208,13 +236,19 @@ Empfohlene Reihenfolge: 0 → 1 → (parallel) 4-PoC → 2 → 3 → 5. Phase 2 
 - **Datenschutz/Compliance:** Audit-Log enthält Benutzer- und Objektnamen; Aufbewahrung und Zugriff klären.
 - **Kosten/Betrieb:** eigener Dienst (BTP CF oder Container) mit Patch-Pflicht; ARC-1 zeigt den dafür nötigen Aufwand (Security-Scan, SBOM, Release-Prozess).
 
-### 6.5 Offene Fragen an Dimitri / Tenant-Admin
+### 6.5 Fragen an Dimitri / Tenant-Admin – Antworten und Restpunkte
+
+| Frage | Antwort von Dimitri | Folge im Plan |
+|---|---|---|
+| Darf es einen *Interactive-Usage*-Client mit HTTPS-Redirect auf den Server geben? | **Ja** | Hauptweg = Interactive Usage, Authorization Code pro Benutzer über IAS (3.1 Punkt 7, 3.4 Option A) |
+| Laufen Datasphere und der MCP-Login über dasselbe IAS? | **Ja** | MCP-Login per IAS/OIDC möglich; Datasphere-Login als dieselbe Identität; **SSO wahrscheinlich** (zu testen) |
+| Ist ein SAML-Bearer-PoC erlaubt? | **Weiß ich nicht** | Phase 4 (SAML-Bearer) wird **optional und geparkt** bis zur Freigabe; der Plan hängt nicht davon ab |
+
+**Noch offen:**
 1. Zielbild: *Team-Server* (wenige Entwickler, ein IAS) oder *offener Dienst* für viele Benutzer?
 2. Welche Datasphere-Tenants kommen dazu (Sandbox, Dev, Prod) und wer darf wo schreiben?
-3. Kann ein DW-Administrator einen *Interactive-Usage*-Client mit HTTPS-Redirect auf den Server anlegen? Welche Refresh-Token-Laufzeit ist zulässig?
-4. Nutzen Datasphere und der gewünschte MCP-Login denselben IdP (IAS)? (Voraussetzung für einfaches Identitäts-Mapping und Variante B.)
-5. Wo soll der Dienst laufen (BTP Cloud Foundry, Docker-Host, intern)? Davon hängt Secret-Speicher und Audit-Sink ab.
-6. Ist ein PoC für SAML-Bearer (Phase 4) mit einem Test-Tenant erlaubt?
+3. Welche Refresh-Token-Laufzeit ist zulässig (Standard 30 Tage, laut KBA bis 180)?
+4. Wo soll der Dienst laufen (BTP Cloud Foundry, Docker-Host, intern)? Davon hängen Secret-Speicher und Audit-Sink ab.
 
 ---
 
@@ -222,5 +256,5 @@ Empfohlene Reihenfolge: 0 → 1 → (parallel) 4-PoC → 2 → 3 → 5. Phase 2 
 
 1. **Jetzt:** Antwort an Dimitri bleibt „Nein, noch nicht produktionsreif für mehrere Benutzer/Systeme“, mit den vier Gründen (stdio, ein Token, ein Tenant/Client, Policy pro Instanz) **plus** dem Cache-Leck und fehlendem Audit.
 2. **Pragmatischer Zwischenschritt:** Phase 0 + 1 (kontextfähig, Multi-Tenant über stdio). Danach kann jeder Benutzer lokal mit eigenem Token und mehreren Tenants arbeiten – ohne Serverbetrieb.
-3. **Serverbetrieb:** Phase 2 + 3 zusammen planen; Phase-4-PoC früh starten, weil das Ergebnis (SAML-Bearer ja/nein) die Architektur des Token-Tresors bestimmt.
+3. **Serverbetrieb:** Phase 2 (MCP-Login per IAS/OIDC) + Phase 3 (Datasphere-Login per Interactive Usage / Authorization Code über IAS) zusammen planen. Phase 4 (SAML-Bearer) bleibt geparkt, bis eine Freigabe vorliegt. Externe Abhängigkeiten aus 5b früh anstoßen (OAuth-Client, IAS-Client, Testbenutzer), weil sie den Kalenderplan bestimmen.
 4. **ARC-1-Prinzip übernehmen:** eine gepinnte Route/Instanz pro Tenant für Schreibzugriff, aggregierte Route nur lesend mit Pflicht-`tenant`.
