@@ -203,3 +203,103 @@ test("extended commands are audited before execution", async () => {
     remove();
   }
 });
+
+// ── required options (no interactive CLI prompt / 90 s hang) ─────────────────
+
+/** argv like argv() but without the given options (and their values). */
+function argvWithout(command, spec, omit) {
+  const args = argv(command, spec);
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    if (omit.includes(args[i])) { i++; continue; }
+    out.push(args[i]);
+  }
+  return out;
+}
+
+test("required options: catalog is consistent with the allowed options", () => {
+  let withRequired = 0;
+  let withAnyOf = 0;
+  for (const [command, spec] of commands) {
+    for (const o of spec.requiredOptions ?? []) assert.ok(spec.values.includes(o), command + ": " + o + " must be an allowed value option");
+    for (const group of spec.requiredAnyOf ?? []) {
+      assert.ok(group.length > 1, command + ": an any-of group has alternatives");
+      for (const o of group) assert.ok(spec.values.includes(o), command + ": " + o + " must be an allowed value option");
+    }
+    if (spec.requiredOptions?.length || spec.requiredAnyOf?.length) withRequired++;
+    if (spec.requiredAnyOf?.length) withAnyOf++;
+  }
+  assert.equal(withRequired, 112, "commands with required options");
+  assert.equal(withAnyOf, 48, "commands whose body is --file-path or --input");
+  assert.deepEqual(EXTENDED_CLI_COMMANDS["tasks logs list"].requiredOptions, ["--space", "--objectname"]);
+  assert.deepEqual(EXTENDED_CLI_COMMANDS["users create"].requiredAnyOf, [["--file-path", "--input"]]);
+  assert.equal(EXTENDED_CLI_COMMANDS["users list"].requiredOptions, undefined, "--accept has a default and is not required");
+});
+
+test("required options: complete argv is accepted, every missing required option is rejected immediately", () => {
+  for (const [command, spec] of commands) {
+    authorizeCli(deleter, argv(command, spec));
+    for (const option of spec.requiredOptions ?? []) {
+      const started = performance.now();
+      assert.throws(
+        () => authorizeCli(deleter, argvWithout(command, spec, [option])),
+        (e) => SPACE_FLAGS.includes(option)
+          ? e.message.includes("explicit " + option + " is required") // the Space check reports first
+          : e.message.includes("Missing required option(s) for '" + command + "'") && e.message.includes(option),
+        command + " without " + option,
+      );
+      assert.ok(performance.now() - started < 50, "rejected without starting anything");
+    }
+    for (const group of spec.requiredAnyOf ?? []) {
+      assert.throws(
+        () => authorizeCli(deleter, argvWithout(command, spec, group)),
+        (e) => e.message.includes("Missing required option(s) for '" + command + "'") && e.message.includes(group.join(" or ")),
+        command + " without " + group.join("/"),
+      );
+    }
+  }
+});
+
+test("required options: clear message, all missing options listed at once", () => {
+  assert.throws(() => authorizeCli(readOnly, ["tasks", "logs", "list", "--space", "AD_MCP"]),
+    /^Error: Safeguard: Missing required option\(s\) for 'tasks logs list': --objectname\./);
+  // A missing Space is reported first (existing message), then the remaining required options.
+  assert.throws(() => authorizeCli(readOnly, ["tasks", "logs", "list"]), /explicit --space is required/);
+  assert.throws(() => authorizeCli(readOnly, ["tasks", "logs", "list", "--objectname", "X"]), /explicit --space is required/);
+  assert.throws(() => authorizeCli(readOnly, ["scoped-roles", "scopes", "add", "--role", "R"]), /for 'scoped-roles scopes add': --scopes/);
+  assert.throws(() => authorizeCli(readOnly, ["marketplace", "releases", "read"]), /for 'marketplace releases read': --data-product-identifier, --release-identifier/);
+  assert.throws(() => authorizeCli(readOnly, ["global-roles", "users", "list"]), /for 'global-roles users list': --role/);
+  assert.throws(() => authorizeCli(writer, ["users", "create"]), /for 'users create': --file-path or --input/);
+  assert.throws(() => authorizeCli(writer, ["dbusers", "create", "--space", "DEV"]), /for 'dbusers create': --databaseuser, --file-path or --input/);
+  // Commands without required options still pass bare.
+  authorizeCli(readOnly, ["users", "list"]);
+  authorizeCli(readOnly, ["global-roles", "list"]);
+  authorizeCli(readOnly, ["tasks", "consent", "get"]);
+  authorizeCli(readOnly, ["workload", "list"]);
+});
+
+test("required options: alternatives, --opt=value and the -y alias count as given", () => {
+  authorizeCli(writer, ["users", "create", "--file-path", "u.json"]);
+  authorizeCli(writer, ["users", "create", "--file-path=u.json"]);
+  authorizeCli(writer, ["users", "create", "--input", "{}"]);
+  authorizeCli(writer, ["users", "create", "--input={}"]);
+  authorizeCli(writer, ["spaces", "users", "add", "--space", "DEV", "--input", "{}"]);
+  // Short Space alias and --opt=value.
+  assert.deepEqual(authorizeCli(readOnly, ["dbusers", "list", "-y", "DEV"]), ["dbusers", "list", "--space", "DEV"]);
+  assert.deepEqual(authorizeCli(readOnly, ["tasks", "logs", "list", "-y", "DEV", "--objectname=EON_RF_KUNDE"]), ["tasks", "logs", "list", "--space", "DEV", "--objectname", "EON_RF_KUNDE"]);
+  assert.deepEqual(authorizeCli(readOnly, ["tasks", "logs", "list", "--space=DEV", "--objectname", "X"]), ["tasks", "logs", "list", "--space", "DEV", "--objectname", "X"]);
+  // A value that merely looks like a required option does not satisfy it.
+  assert.throws(() => authorizeCli(readOnly, ["tasks", "logs", "list", "--space", "DEV", "--objectname"]), /missing value for --objectname/);
+});
+
+test("required options: datasphereCliRun rejects a missing option before any CLI or token access", async () => {
+  const original = config.policy;
+  config.policy = parsePolicy({ DSP_ALLOW_EXTENDED_CLI: "true" });
+  try {
+    const started = performance.now();
+    await assert.rejects(() => datasphereCliRun({ args: ["tasks", "logs", "list", "--space", "AD_MCP"] }), /Missing required option\(s\) for 'tasks logs list': --objectname/);
+    assert.ok(performance.now() - started < 1000, "no 90 s wait");
+  } finally {
+    config.policy = original;
+  }
+});

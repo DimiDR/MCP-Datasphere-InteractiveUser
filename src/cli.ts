@@ -189,6 +189,8 @@ export type CliRunResult = {
   stderr: string;
   truncated: boolean;
   timed_out?: boolean;
+  /** The CLI waited for interactive input (e.g. a missing required option) and was stopped immediately. */
+  interactive_prompt?: CliPrompt;
   cache_init_retried?: boolean;
   warnings?: string[];
   list_page?: { raw_count: number };
@@ -429,12 +431,7 @@ function spawnCliNow(
   entry: { command: string; argsPrefix: string[] },
   cliArgs: string[],
   options: { cwd: string; timeoutMs: number; secretsPath: string; home: string | null },
-): Promise<{
-  exitCode: number | null;
-  stdout: string;
-  stderr: string;
-  timedOut: boolean;
-}> {
+): Promise<CliProcessResult> {
   const tenant = currentTenant();
   const fullArgs = [
     ...entry.argsPrefix,
@@ -446,47 +443,111 @@ function spawnCliNow(
     ...(cliArgs[0] === "objects" && cliArgs[2] === "delete" && !cliArgs.includes("--force") ? ["--force"] : []),
   ];
 
+  return runCliProcess(entry.command, fullArgs, { cwd: options.cwd, timeoutMs: options.timeoutMs, env: cliEnv(options.home) });
+}
+
+/** A prompt the SAP CLI printed while waiting for interactive input (e.g. for a missing required option). */
+export type CliPrompt = { /** Long option the CLI asked for, e.g. "--objectname". */ option?: string; /** The prompt line as printed. */ prompt: string };
+
+const ANSI_ESCAPES = /\u001b\[[0-9;?]*[A-Za-z]/g;
+
+/**
+ * Detect an interactive prompt in CLI output. The SAP CLI asks for every missing required option with
+ * "? Provide a value for option --name (description):"; other prompts of the prompts library look like
+ * "? <question> » (Y/n)" / "? <question> › " / "? <question>:". Regular output (JSON, tables, notices) never has a line starting with "? ".
+ */
+export function detectInteractivePrompt(text: string): CliPrompt | null {
+  const plain = text.replace(ANSI_ESCAPES, "");
+  const named = /Provide a value for option\s+(--[A-Za-z0-9-]+)/.exec(plain);
+  if (named) {
+    const line = plain.slice(plain.lastIndexOf("\n", named.index) + 1).split(/\r?\n/, 1)[0].trim();
+    return { option: named[1], prompt: line.slice(0, 300) };
+  }
+  const generic = /^[ \t]*\? .*(?:[\u203A\u00BB\u2026]|:[ \t]*$)/m.exec(plain);
+  return generic ? { prompt: generic[0].trim().slice(0, 300) } : null;
+}
+
+export type CliProcessResult = {
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  /** Set when the process was killed because it waited for interactive input. */
+  prompt?: CliPrompt;
+};
+
+/**
+ * Run the CLI process to completion. stdin is closed (nothing can answer a prompt) and, as a second layer, the
+ * output is watched for an interactive prompt: the process is then killed at once instead of hanging until
+ * the timeout. Timer and kill handle are cleared when the process ends.
+ */
+export function runCliProcess(
+  command: string,
+  args: string[],
+  options: { cwd: string; timeoutMs: number; env: NodeJS.ProcessEnv },
+): Promise<CliProcessResult> {
   return new Promise((resolvePromise) => {
-    const child = spawn(entry.command, fullArgs, {
+    const child = spawn(command, args, {
       cwd: options.cwd,
       shell: false,
       windowsHide: true,
-      env: cliEnv(options.home),
+      env: options.env,
+      stdio: ["ignore", "pipe", "pipe"],
     });
 
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let prompt: CliPrompt | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const terminate = () => {
+      child.kill("SIGTERM");
+      killTimer ??= setTimeout(() => child.kill("SIGKILL"), 2000);
+      killTimer.unref?.();
+    };
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGTERM");
-      setTimeout(() => child.kill("SIGKILL"), 2000).unref?.();
+      terminate();
     }, options.timeoutMs);
+    const watchPrompt = (stream: string) => {
+      if (prompt || timedOut) return;
+      const found = detectInteractivePrompt(stream.slice(-4096));
+      if (!found) return;
+      prompt = found;
+      clearTimeout(timer);
+      terminate();
+    };
 
     child.stdout?.on("data", (buf: Buffer) => {
       stdout += buf.toString("utf8");
+      watchPrompt(stdout);
     });
     child.stderr?.on("data", (buf: Buffer) => {
       stderr += buf.toString("utf8");
+      watchPrompt(stderr);
     });
 
     child.on("error", (e) => {
       clearTimeout(timer);
+      clearTimeout(killTimer);
       resolvePromise({
         exitCode: 1,
         stdout,
         stderr: `${stderr}\n${e.message}`.trim(),
         timedOut,
+        prompt,
       });
     });
 
     child.on("close", (code) => {
       clearTimeout(timer);
+      clearTimeout(killTimer);
       resolvePromise({
         exitCode: code,
         stdout,
         stderr,
         timedOut,
+        prompt,
       });
     });
   });
@@ -531,14 +592,16 @@ export function parseCliJson(stdout: string): unknown {
 
 function packResult(
   args: string[],
-  raw: {
-    exitCode: number | null;
-    stdout: string;
-    stderr: string;
-    timedOut: boolean;
-  },
+  raw: CliProcessResult,
   extra?: Partial<CliRunResult>,
 ): CliRunResult {
+  if (raw.prompt) {
+    const asked = raw.prompt.option ?? "a value";
+    const message = "The SAP CLI asked interactively for " + asked + " (" + raw.prompt.prompt + ") and was stopped at once instead of waiting for the timeout. " +
+      "Pass every required option explicitly" + (raw.prompt.option ? ", e.g. " + raw.prompt.option + " <value>" : "") + ".";
+    raw = { ...raw, exitCode: raw.exitCode === 0 ? 1 : raw.exitCode, stderr: message };
+    extra = { ...extra, interactive_prompt: raw.prompt };
+  }
   if (raw.exitCode === 0 && !raw.timedOut) {
     const stripped = stripCliNotices(raw.stdout);
     if (stripped.notices.length) {
@@ -859,6 +922,7 @@ async function executeCli(
     let cacheInitRetried = false;
     if (
       !result.timedOut &&
+      !result.prompt &&
       result.exitCode !== 0 &&
       isCliCacheFailure(result.stdout, result.stderr)
     ) {

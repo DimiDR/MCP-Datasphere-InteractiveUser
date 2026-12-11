@@ -169,6 +169,12 @@ tenants.json: `policy.allowExtendedCli`):
 | `job-status`, `workload` | job-status get, workload list/update |
 | `objects packages` | export |
 
+Required options (since 2.2.1): the SAP CLI does not fail on a missing required option, it asks for it interactively
+and would hang until the timeout. The wrapper therefore knows the required options of every extended command
+(`requiredOptions` / alternative groups such as `--file-path` or `--input` in `src/cli-extended.ts`) and rejects a
+call without them immediately (`Missing required option(s) for 'tasks logs list': --objectname`). As a second layer,
+the CLI runs with stdin closed and is killed as soon as it prints an interactive prompt (`interactive_prompt` in the result).
+
 Gates, in this order (all must pass):
 
 1. `DSP_ALLOW_EXTENDED_CLI=true` — otherwise every extended command is rejected with

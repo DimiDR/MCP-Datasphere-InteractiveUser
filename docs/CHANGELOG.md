@@ -5,6 +5,27 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 [Semantic Versioning](https://semver.org/). Entries before 1.4.0 were reconstructed from the Git history;
 the package version stayed at 1.3.0 during that period, so they are grouped by date.
 
+## [2.2.1] - 2026-12-12
+
+Fix: kein 90-Sekunden-Hänger mehr, wenn bei einem CLI-Befehl eine Pflichtoption fehlt. 55 Tools.
+
+### Behoben
+- Fehlt einem CLI-Befehl eine Pflichtoption (z. B. `tasks logs list` ohne `--objectname`), fragt die SAP-CLI
+  interaktiv auf stdin nach (`? Provide a value for option --objectname`) und hing bis zum Timeout (90 s).
+
+### Hinzugefügt
+- **Statische Pflichtoption-Prüfung** (`requiredOptions` / `requiredAnyOf` in `src/cli-extended.ts`): 112 der 123
+  erweiterten Befehle haben Pflichtoptionen (abgeleitet aus den Pflicht-Pfad-/Query-Parametern und dem Pflicht-Body der
+  Discovery 2026.24; 103 mit `requiredOptions`, 48 mit der Oder-Gruppe `--file-path` oder `--input`). Ein fehlender Wert wird
+  vor dem CLI-Start sofort abgewiesen: `Missing required option(s) for 'tasks logs list': --objectname`. `-y` und
+  `--opt=wert` zählen als angegeben; gültige Aufrufe werden nicht abgelehnt.
+- **Laufzeit-Schutz** (`src/cli.ts`): Die CLI läuft mit geschlossenem stdin (`stdio: ignore`) und wird sofort beendet,
+  sobald sie einen interaktiven Prompt ausgibt (`? Provide a value for option …`, `? … »`). Das Ergebnis ist
+  `ok: false` mit klarer Fehlermeldung und dem Feld `interactive_prompt` (inkl. abgefragter Option) statt Timeout; Timer
+  und Kill-Handle werden aufgeräumt, der Temp-Ordner entfernt wie bisher.
+- Tests: Pflichtoptionen für alle erweiterten Befehle (fehlend abgelehnt, Oder-Gruppen, `-y`, `--opt=wert`), Prompt-
+  Erkennung und Mock-Kindprozesse (Abbruch in unter 3 s statt Timeout, stdin = EOF, Timeout bleibt wirksam).
+
 ## [2.2.0] - 2026-12-11
 
 Alle Befehle der CLI-Discovery 2026.24 über `datasphere_cli_run`, gesperrt über einen `.env`-Schalter. 55 Tools.

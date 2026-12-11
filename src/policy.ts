@@ -1,4 +1,4 @@
-import { EXTENDED_CLI_ENV, PERMANENTLY_BLOCKED_CLI, extendedCliCommand, permanentlyBlockedCli, type ExtendedCliSpec } from "./cli-extended.js";
+import { EXTENDED_CLI_ENV, PERMANENTLY_BLOCKED_CLI, extendedCliCommand, missingRequiredOptions, permanentlyBlockedCli, type ExtendedCliSpec } from "./cli-extended.js";
 
 /** Fail-closed application safeguard. SAP authorizations still apply independently. */
 export type Operation = "read" | "write" | "delete";
@@ -386,6 +386,11 @@ export function authorizeExtendedCli(policy: Policy, args: string[], command: st
   }
   const spaceFlag = spec.values.find((f) => SPACE_FLAGS.has(f) || SPACE_LIST_FLAGS.has(f));
   if (spaceFlag && !spaces.length) return deny(`explicit ${spaceFlag} is required; CLI defaults are not used.`);
+  // The SAP CLI prompts for missing required options on stdin and would hang until the timeout.
+  const missing = missingRequiredOptions(spec, seen);
+  if (missing.length) {
+    return deny("Missing required option(s) for '" + command + "': " + missing.join(", ") + ". The SAP CLI would otherwise prompt interactively and hang until the timeout.");
+  }
   const operation: Operation = spec.op;
   if (!policy[operation]) return deny(`${operation} disabled by DSP_ALLOW_${operation.toUpperCase()} (extended CLI command '${command}').`);
   if (operation !== "read") for (const space of spaces) assertOperation(policy, operation, space);

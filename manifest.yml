@@ -1,6 +1,6 @@
 # BTP Cloud Foundry, Docker image variant (alternative to mta.yaml).
-#   docker build -t <registry>/dsp-mcp:2.2.0 . && docker push <registry>/dsp-mcp:2.2.0
-#   cf push -f manifest.yml --var image=<registry>/dsp-mcp:2.2.0 --var public-url=https://<route> \
+#   docker build -t <registry>/dsp-mcp:2.2.1 . && docker push <registry>/dsp-mcp:2.2.1
+#   cf push -f manifest.yml --var image=<registry>/dsp-mcp:2.2.1 --var public-url=https://<route> \
 #     --var tenants-json="$(cat tenants.json)"
 # Bind dsp-mcp-ias (identity/application) and dsp-mcp-secrets (user-provided) before starting.
 applications:

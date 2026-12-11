@@ -6,7 +6,7 @@ Object.assign(process.env, {
   DSP_OAUTH_TOKEN_URL: "https://example.invalid/token", DSP_TENANT_URL: "https://example.invalid",
   DSP_ACCESS_TOKEN: "", DSP_ALLOWED_OBJECT_PREFIXES: "",
 });
-const { redact, resolveDatasphereEntryWith, invalidateAfterCliWrite } = await import("../dist/cli.js");
+const { redact, resolveDatasphereEntryWith, invalidateAfterCliWrite, detectInteractivePrompt, runCliProcess } = await import("../dist/cli.js");
 const { authorizeCli, parsePolicy, objectTypes } = await import("../dist/policy.js");
 const { TtlCache, cacheKey, metadataCache, queryCache, cliCache } = await import("../dist/cache.js");
 const { cliArgsScopes } = await import("../dist/tool-policy.js");
@@ -221,4 +221,75 @@ test("extended CLI commands are locked by DSP_ALLOW_EXTENDED_CLI and keep read/w
   assert.deepEqual(cliArgsScopes(["users", "list"]), ["admin"]);
   assert.deepEqual(cliArgsScopes(["users", "delete", "--users", "A"]), ["admin", "delete"]);
   assert.deepEqual(cliArgsScopes(["tasks", "chains", "run", "--space", "DEV", "--object", "C"]), ["admin", "write"]);
+});
+
+// ── interactive prompts of the SAP CLI ─────────────────────────────────────
+
+test("detectInteractivePrompt finds the SAP CLI prompt for a missing option and generic prompts", () => {
+  const named = detectInteractivePrompt("? Provide a value for option --objectname (technical name of the object): ");
+  assert.equal(named?.option, "--objectname");
+  assert.match(named.prompt, /^\? Provide a value for option --objectname/);
+  // ANSI colours / cursor codes around the prompt.
+  assert.equal(detectInteractivePrompt("\u001b[1m\u001b[32m?\u001b[39m Provide a value for option --space: \u001b[0m")?.option, "--space");
+  assert.equal(detectInteractivePrompt("Your local CLI installation is outdated.\n? Provide a value for option --role:")?.option, "--role");
+  assert.deepEqual(detectInteractivePrompt("? Are you sure you want to continue \u203A ")?.option, undefined);
+  assert.ok(detectInteractivePrompt("? Are you sure you want to continue \u203A "));
+  assert.ok(detectInteractivePrompt("line\n? Select a thing:"));
+  // Real SAP CLI login prompt (without stored secrets), with its ANSI cursor codes.
+  const login = detectInteractivePrompt("Your local CLI installation is outdated.\n\u001b[?25l\u001b[2K\u001b[1G? Do you want to retrieve a temporary authentication code from https://t.invalid/passcode? \u00BB (Y/n)");
+  assert.equal(login?.option, undefined);
+  assert.match(login.prompt, /^\? Do you want to retrieve a temporary authentication code/);
+  // Regular output is never mistaken for a prompt.
+  assert.equal(detectInteractivePrompt(""), null);
+  assert.equal(detectInteractivePrompt('{"value":[{"name":"why? because: yes"}]}'), null);
+  assert.equal(detectInteractivePrompt('[\n  {\n    "description": "Is this ? a question:"\n  }\n]'), null);
+  assert.equal(detectInteractivePrompt("Your local CLI installation is outdated. Run 'npm install'"), null);
+  assert.equal(detectInteractivePrompt("Error: option '--objectname' missing\nUsage: datasphere tasks logs list"), null);
+});
+
+const childEnv = { ...process.env };
+const run = (script, timeoutMs = 20_000) => runCliProcess(process.execPath, ["-e", script], { cwd: process.cwd(), timeoutMs, env: childEnv });
+
+test("an interactive prompt on stdout stops the child in well under the timeout", async () => {
+  const started = performance.now();
+  const result = await run("process.stdout.write('? Provide a value for option --objectname (technical name): '); setInterval(() => {}, 1000);");
+  const elapsed = performance.now() - started;
+  assert.equal(result.timedOut, false);
+  assert.deepEqual(result.prompt?.option, "--objectname");
+  assert.ok(elapsed < 3000, "stopped in " + Math.round(elapsed) + " ms, not after the 20 s timeout");
+  assert.notEqual(result.exitCode, 0);
+});
+
+test("an interactive prompt on stderr is detected too, also when split over chunks", async () => {
+  const started = performance.now();
+  const result = await run("process.stderr.write('? Provide a value for '); setTimeout(() => process.stderr.write('option --role: '), 50); setInterval(() => {}, 1000);");
+  assert.equal(result.prompt?.option, "--role");
+  assert.ok(performance.now() - started < 3000);
+});
+
+test("stdin is closed: a child that reads it sees EOF at once instead of waiting for input", async () => {
+  const started = performance.now();
+  const result = await run("process.stdin.on('data', () => {}); process.stdin.on('end', () => { console.log('eof'); }); process.stdin.resume();");
+  assert.equal(result.stdout.trim(), "eof");
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.prompt, undefined);
+  assert.ok(performance.now() - started < 3000);
+});
+
+test("normal output (JSON with question marks) is not aborted and keeps its exit code", async () => {
+  const ok = await run("console.log(JSON.stringify({ q: '? what:', ok: true }))");
+  assert.equal(ok.exitCode, 0);
+  assert.equal(ok.prompt, undefined);
+  assert.deepEqual(JSON.parse(ok.stdout), { q: "? what:", ok: true });
+  const failing = await run("console.error('boom'); process.exit(3)");
+  assert.equal(failing.exitCode, 3);
+  assert.equal(failing.stderr.trim(), "boom");
+});
+
+test("the timeout still applies to a silent child", async () => {
+  const started = performance.now();
+  const result = await run("setInterval(() => {}, 1000)", 300);
+  assert.equal(result.timedOut, true);
+  assert.equal(result.prompt, undefined);
+  assert.ok(performance.now() - started < 5000);
 });

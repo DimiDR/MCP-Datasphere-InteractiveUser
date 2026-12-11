@@ -1,6 +1,6 @@
 {
   "name": "sap-datasphere-interactive-mcp",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "SAP Datasphere Interactive Usage MCP — OAuth, catalog, analytical/relational OData, CLI runner; stdio (single user) or stateless HTTP with IAS/OIDC, per-user Datasphere identity and multiple tenants",
   "license": "MIT",
   "type": "module",
