@@ -1,0 +1,87 @@
+_schema-version: "3.1"
+ID: dsp-mcp
+version: 2.0.0
+description: SAP Datasphere Interactive MCP - multi-user HTTP server (BTP Cloud Foundry)
+
+# ──────────────────────────────────────────────────────────────────────
+# Deploys the MCP as one Node.js app with
+#   - an IAS application (service "identity", plan "application") for MCP client login (layer A, main path)
+#   - a user-provided service "dsp-mcp-secrets" for the vault key, API keys and tenant client secrets
+#     (referenced as vcap:dsp-mcp-secrets/<key>; never stored in mta.yaml or tenants.json)
+#
+# Before deploying:
+#   1. cf create-user-provided-service dsp-mcp-secrets -p '{"vaultKey":"<32 bytes base64>","devClientSecret":"..."}'
+#   2. Put tenants.json next to this file (see tenants.example.json; clientSecretRef "vcap:dsp-mcp-secrets/devClientSecret").
+#   3. Set DSP_PUBLIC_URL to the app route and register <DSP_PUBLIC_URL>/callback at each tenant's
+#      Interactive Usage OAuth client (per-user tenants).
+#   4. In IAS: groups for viewer/developer/admin, and the "groups" attribute in the token.
+#
+# Build + deploy:  mbt build && cf deploy mta_archives/dsp-mcp_2.0.0.mtar
+# Keep instances: 1 - token refresh single-flight, rate limits, CLI queue and connect nonces are per process.
+# XSUAA instead of IAS: see xs-security.json and docs/Betrieb-Mehrbenutzer.md.
+# ──────────────────────────────────────────────────────────────────────
+
+build-parameters:
+  before-all:
+    - builder: custom
+      commands:
+        - npm ci
+        - npm run build
+        - npm prune --omit=dev
+        # Official CLI for datasphere_cli_run and the CLI-based tools (spawned per call).
+        - npm install --no-save --omit=dev @sap/datasphere-cli
+
+modules:
+  - name: dsp-mcp-server
+    type: nodejs
+    path: .
+    parameters:
+      memory: 1024M
+      disk-quota: 1024M
+      instances: 1
+      buildpack: nodejs_buildpack
+      command: node dist/index.js
+      health-check-type: http
+      health-check-http-endpoint: /health
+    build-parameters:
+      builder: custom
+      commands: []
+      ignore: [".env", ".token*.json", ".vault/", "scripts/", "docs/", "reports/", ".git/"]
+    properties:
+      NODE_ENV: production
+      DSP_TRANSPORT: http-streamable
+      DSP_HTTP_ADDR: 0.0.0.0:8080
+      DSP_TRUST_PROXY: 1
+      DSP_PUBLIC_URL: https://${default-host}.${default-domain}
+      DSP_TENANTS_FILE: tenants.json
+      DSP_OIDC_VCAP_SERVICE: dsp-mcp-ias
+      DSP_OIDC_ROLE_CLAIM: groups
+      DSP_OIDC_ROLE_MAP: DSP_MCP_VIEWER:viewer,DSP_MCP_OPERATOR:operator,DSP_MCP_DEVELOPER:developer,DSP_MCP_ADMIN:admin
+      DSP_VAULT_KEY_REF: vcap:dsp-mcp-secrets/vaultKey
+      # CF has no persistent disk: with DSP_VAULT=memory users reconnect after a restart.
+      # For persistent per-user tokens mount a volume service and use DSP_VAULT=file + DSP_VAULT_DIR.
+      DSP_VAULT: memory
+      DSP_TOKEN_FILE: none
+      DSP_AUDIT: stderr
+      DSP_CLI_PATH: /home/vcap/app/node_modules/@sap/datasphere-cli/terminal.js
+      DSP_CLI_HOME: /home/vcap/tmp/cli-home
+    requires:
+      - name: dsp-mcp-ias
+      - name: dsp-mcp-secrets
+
+resources:
+  - name: dsp-mcp-ias
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: identity
+      service-plan: application
+      config:
+        display-name: SAP Datasphere MCP
+        oauth2-configuration:
+          redirect-uris:
+            - https://*.cfapps.*.hana.ondemand.com/**
+            - http://localhost:*/**
+          token-policy:
+            token-validity: 3600
+  - name: dsp-mcp-secrets
+    type: org.cloudfoundry.existing-service

@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } f
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import type { TokenPersistence, TokenSet } from "./oauth.js";
+import { resolveSecretRef } from "./tenant-registry.js";
 
 /**
  * AES-256-GCM with a 32-byte master key. Ciphertexts are bound to their purpose and slot via AAD, so a
@@ -59,9 +60,11 @@ function parseKey(raw: string, source: string): Buffer {
   return key;
 }
 
-/** DSP_VAULT_KEY or DSP_VAULT_KEY_FILE (current); DSP_VAULT_KEY_PREVIOUS (comma separated, decrypt only). */
+/** DSP_VAULT_KEY, DSP_VAULT_KEY_REF or DSP_VAULT_KEY_FILE (current); DSP_VAULT_KEY_PREVIOUS (comma separated, decrypt only). */
 export function cipherFromEnv(env: NodeJS.ProcessEnv = process.env): VaultCipher | null {
   let raw = env.DSP_VAULT_KEY?.trim();
+  // CF / Credential Store: DSP_VAULT_KEY_REF=vcap:<service>/<key> (or env:/file:)
+  if (!raw && env.DSP_VAULT_KEY_REF?.trim()) raw = resolveSecretRef(env.DSP_VAULT_KEY_REF.trim(), process.cwd(), env);
   if (!raw && env.DSP_VAULT_KEY_FILE?.trim()) {
     try { raw = readFileSync(env.DSP_VAULT_KEY_FILE.trim(), "utf8"); } catch { throw new Error("DSP_VAULT_KEY_FILE is not readable."); }
   }

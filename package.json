@@ -1,7 +1,7 @@
 {
   "name": "sap-datasphere-interactive-mcp",
-  "version": "1.6.0",
-  "description": "SAP Datasphere Interactive Usage MCP — OAuth, catalog, analytical/relational OData, plus two CLI runner tools",
+  "version": "2.0.0",
+  "description": "SAP Datasphere Interactive Usage MCP — OAuth, catalog, analytical/relational OData, CLI runner; stdio (single user) or stateless HTTP with IAS/OIDC, per-user Datasphere identity and multiple tenants",
   "license": "MIT",
   "type": "module",
   "main": "dist/index.js",
@@ -13,7 +13,10 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
-    "login": "tsx src/cli-login.ts"
+    "login": "tsx src/cli-login.ts",
+    "test:http": "npm run build && node --test scripts/http.test.mjs scripts/peruser.test.mjs",
+    "test:tenants": "npm run build && node --test scripts/tenants.test.mjs scripts/context.test.mjs",
+    "start:http": "node dist/index.js --transport=http-streamable"
   },
   "engines": {
     "node": ">=22"

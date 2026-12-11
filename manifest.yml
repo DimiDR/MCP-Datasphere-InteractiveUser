@@ -1,0 +1,24 @@
+# BTP Cloud Foundry, Docker image variant (alternative to mta.yaml).
+#   docker build -t <registry>/dsp-mcp:2.0.0 . && docker push <registry>/dsp-mcp:2.0.0
+#   cf push -f manifest.yml --var image=<registry>/dsp-mcp:2.0.0 --var public-url=https://<route> \
+#     --var tenants-json="$(cat tenants.json)"
+# Bind dsp-mcp-ias (identity/application) and dsp-mcp-secrets (user-provided) before starting.
+applications:
+  - name: dsp-mcp-server
+    docker:
+      image: ((image))
+    instances: 1
+    memory: 1024M
+    disk_quota: 1024M
+    health-check-type: http
+    health-check-http-endpoint: /health
+    services:
+      - dsp-mcp-ias
+      - dsp-mcp-secrets
+    env:
+      DSP_PUBLIC_URL: ((public-url))
+      DSP_TENANTS_JSON: ((tenants-json))
+      DSP_OIDC_VCAP_SERVICE: dsp-mcp-ias
+      DSP_OIDC_ROLE_MAP: DSP_MCP_VIEWER:viewer,DSP_MCP_OPERATOR:operator,DSP_MCP_DEVELOPER:developer,DSP_MCP_ADMIN:admin
+      DSP_VAULT_KEY_REF: vcap:dsp-mcp-secrets/vaultKey
+      DSP_VAULT: memory

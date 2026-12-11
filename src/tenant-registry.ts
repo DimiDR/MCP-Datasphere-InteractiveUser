@@ -189,9 +189,12 @@ export function initTenantRegistry(env: NodeJS.ProcessEnv = process.env): Tenant
   const tenants: TenantConfig[] = [];
   if (envTenantConfigured) tenants.push(envTenant);
   let fileDefault: string | undefined;
-  if (path) {
-    if (!existsSync(path)) throw new Error(`DSP_TENANTS_FILE not found: ${path}`);
-    const parsed = parseTenantsFile(readFileSync(path, "utf8"), dirname(path));
+  // DSP_TENANTS_JSON: the same document inline (container platforms without a config mount). No secrets inside.
+  const inline = env.DSP_TENANTS_JSON?.trim();
+  if (inline && path && env.DSP_TENANTS_FILE?.trim()) throw new Error("Set either DSP_TENANTS_FILE or DSP_TENANTS_JSON, not both.");
+  if (inline || path) {
+    if (!inline && path && !existsSync(path)) throw new Error(`DSP_TENANTS_FILE not found: ${path}`);
+    const parsed = inline ? parseTenantsFile(inline, config.root) : parseTenantsFile(readFileSync(path!, "utf8"), dirname(path!));
     if (envTenantConfigured && parsed.tenants.some((t) => t.id === DEFAULT_TENANT_ID)) {
       throw new Error(`tenants.json must not define id '${DEFAULT_TENANT_ID}' while DSP_TENANT_URL configures the implicit .env tenant.`);
     }

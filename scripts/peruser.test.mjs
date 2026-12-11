@@ -143,6 +143,9 @@ test("vault cipher: authenticated, slot-bound, rotatable", () => {
   assert.throws(() => vaultFromEnv(work, {}), /DSP_VAULT_KEY/);
   assert.equal(vaultFromEnv(work, { DSP_VAULT: "memory" }).kind, "memory");
   assert.throws(() => vaultFromEnv(work, { DSP_VAULT_KEY: "dG9vIHNob3J0" }), /32 bytes/);
+  const vcap = JSON.stringify({ "user-provided": [{ name: "dsp-mcp-secrets", credentials: { vaultKey: k1.toString("base64") } }] });
+  const fromRef = vaultFromEnv(work, { DSP_VAULT: "memory", DSP_VAULT_KEY_REF: "vcap:dsp-mcp-secrets/vaultKey", VCAP_SERVICES: vcap });
+  assert.equal(fromRef.cipher.decrypt(sealed, "token:pu|alice"), "secret-token", "vault key from a CF user-provided service");
 });
 
 test("file vault stores encrypted tokens under opaque names", () => {

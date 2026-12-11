@@ -1,6 +1,7 @@
 import { isAbsolute, resolve } from "node:path";
 import { config } from "./config.js";
 import { PROFILES, type ProfileName } from "./auth/profiles.js";
+import { resolveSecretRef } from "./tenant-registry.js";
 
 export type ApiKeyEntry = Readonly<{ key: string; profile: ProfileName; name?: string }>;
 
@@ -85,13 +86,26 @@ function parseRoleMap(raw: string | undefined): Record<string, ProfileName> {
   return map;
 }
 
+/** BTP: issuer and audience from a bound IAS (`identity`) service instance named in DSP_OIDC_VCAP_SERVICE. */
+function oidcFromVcap(env: NodeJS.ProcessEnv): { issuer?: string; audience?: string } {
+  const name = env.DSP_OIDC_VCAP_SERVICE?.trim();
+  if (!name) return {};
+  let services: Record<string, Array<{ name?: string; credentials?: Record<string, unknown> }>>;
+  try { services = JSON.parse(env.VCAP_SERVICES || "{}"); } catch { throw new Error("VCAP_SERVICES is not valid JSON."); }
+  const creds = Object.values(services).flat().find((s) => s?.name === name)?.credentials;
+  if (!creds) throw new Error(`DSP_OIDC_VCAP_SERVICE: service '${name}' is not bound.`);
+  const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  return { issuer: str(creds.url), audience: str(creds.clientid) };
+}
+
 function parseOidc(env: NodeJS.ProcessEnv): OidcConfig | undefined {
-  const issuer = env.DSP_OIDC_ISSUER?.trim();
+  const fromVcap = oidcFromVcap(env);
+  const issuer = env.DSP_OIDC_ISSUER?.trim() || fromVcap.issuer;
   if (!issuer) return undefined;
   if (!issuer.startsWith("https://") && !bool(env, "DSP_OIDC_ALLOW_INSECURE_ISSUER", false)) {
     throw new Error("DSP_OIDC_ISSUER must be an https:// URL.");
   }
-  const audience = env.DSP_OIDC_AUDIENCE?.trim();
+  const audience = env.DSP_OIDC_AUDIENCE?.trim() || fromVcap.audience;
   if (!audience) throw new Error("DSP_OIDC_AUDIENCE is required with DSP_OIDC_ISSUER (tokens for other applications must be rejected).");
   const defaultProfile = env.DSP_OIDC_DEFAULT_PROFILE?.trim();
   return Object.freeze({
@@ -127,7 +141,7 @@ export function parseServerConfig(env: NodeJS.ProcessEnv = process.env): ServerC
     host,
     port,
     publicUrl,
-    apiKeys: Object.freeze(parseApiKeys(env.DSP_API_KEYS)),
+    apiKeys: Object.freeze(parseApiKeys(env.DSP_API_KEYS?.trim() || (env.DSP_API_KEYS_REF?.trim() ? resolveSecretRef(env.DSP_API_KEYS_REF.trim(), config.root, env) : undefined))),
     oidc: parseOidc(env),
     rateLimitPerMinute: int(env, "DSP_RATE_LIMIT_PER_MINUTE", 0, 0, 100_000),
     connectRateLimitPerMinute: int(env, "DSP_CONNECT_RATE_LIMIT_PER_MINUTE", 20, 0, 10_000),

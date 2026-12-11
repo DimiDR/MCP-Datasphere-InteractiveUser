@@ -97,6 +97,9 @@ test("registry merges the implicit .env tenant with tenants.json", () => {
     writeFileSync(path, file([entry("default")]));
     assert.throws(() => initTenantRegistry({ ...process.env, DSP_TENANTS_FILE: path }), /must not define id 'default'/);
     assert.throws(() => initTenantRegistry({ ...process.env, DSP_TENANTS_FILE: join(dir, "missing.json") }), /not found/);
+    const inline = initTenantRegistry({ ...process.env, DSP_TENANTS_FILE: "", DSP_TENANTS_JSON: file([entry("qa")]) });
+    assert.deepEqual(inline.map((t) => t.id), ["default", "qa"]);
+    assert.throws(() => initTenantRegistry({ ...process.env, DSP_TENANTS_FILE: path, DSP_TENANTS_JSON: file([entry("qa")]) }), /either/);
   } finally {
     setTenants([envTenant]);
     rmSync(dir, { recursive: true, force: true });

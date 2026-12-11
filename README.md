@@ -2,6 +2,25 @@
 
 Interactive Usage OAuth plus **consumption** catalog / analytical / relational OData — and a thin bridge to the official `datasphere` CLI.
 
+## Operating modes (since 2.0.0)
+
+| Mode | How | Users | Datasphere identity |
+|---|---|---|---|
+| **stdio** (default, unchanged) | `node dist/index.js` | one | own token (`.token.json`) |
+| **stdio, several tenants** | add `tenants.json` ([example](tenants.example.json)) | one | one token per tenant; tools get an optional `tenant` argument, tools that change tenant state require it |
+| **HTTP** | `DSP_TRANSPORT=http-streamable` (or `npm run start:http`) | many | per tenant `identity.mode`: `per-user` (each user connects their own account via `login_interactive` → `/connect`) or `shared` (operator token, **always read-only** over HTTP) |
+
+HTTP is stateless Streamable HTTP (`/mcp`, `/t/<tenant>/mcp`, optional read-only `/multi/mcp`, `/health`) and refuses to start
+without client authentication: **IAS/OIDC** (`DSP_OIDC_ISSUER` + `DSP_OIDC_AUDIENCE`, groups mapped to the profiles
+`viewer`, `operator`, `developer`, `admin`) and/or **API keys** (`DSP_API_KEYS`). Effective rights are always
+*tenant ceiling* ∧ *user role* ∧ *the user's own Datasphere authorizations*. Per-user tokens live in an AES-256-GCM vault
+(`DSP_VAULT_KEY`); caches are partitioned by tenant and user; CLI calls get an access-token-only secrets file and a
+temporary HOME per call. Structured audit (`DSP_AUDIT`) with central secret redaction.
+
+Setup, IAS/OAuth client configuration, Docker (`Dockerfile`), BTP (`mta.yaml`, `manifest.yml`, `xs-security.json`) and
+the production checklist: [docs/Betrieb-Mehrbenutzer.md](docs/Betrieb-Mehrbenutzer.md). Background and decisions:
+[docs/Mehrbenutzer-Umbauplan.md](docs/Mehrbenutzer-Umbauplan.md).
+
 ## Server-side relational counts
 
 `count_relational_entity` counts rows of an exposed relational consumption entity
@@ -272,7 +291,7 @@ Run `npm test` for the build and offline safeguard checks. No tenant changes are
 
 ## Requirements
 
-- Node.js 20+
+- Node.js 22+
 - OAuth client with **Purpose = Interactive Usage** (Authorization Code)
 - Optional: global `@sap/datasphere-cli` for design-time work
 
@@ -327,6 +346,8 @@ Create then verify rows: [docs/CREATE_THEN_QUERY.md](docs/CREATE_THEN_QUERY.md).
 | [docs/KNOWLEDGE.md](docs/KNOWLEDGE.md) | `cli-knowledge/` map |
 | [docs/INTERACTIVE_LOGIN.md](docs/INTERACTIVE_LOGIN.md) | OAuth troubleshooting |
 | [docs/CURSOR.md](docs/CURSOR.md) | Register in Cursor |
+| [docs/Betrieb-Mehrbenutzer.md](docs/Betrieb-Mehrbenutzer.md) | Multi-user / multi-tenant server: setup, deployment, checklist (German) |
+| [docs/Mehrbenutzer-Umbauplan.md](docs/Mehrbenutzer-Umbauplan.md) | Multi-user architecture plan (German) |
 | [docs/CHANGELOG.md](docs/CHANGELOG.md) | Version history |
 | [cli-knowledge/README.md](cli-knowledge/README.md) | CSN, examples, CLI handbook |
 

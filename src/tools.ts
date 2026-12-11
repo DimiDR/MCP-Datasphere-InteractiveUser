@@ -102,7 +102,7 @@ export type ServerOptions = {
 };
 
 export const SERVER_NAME = "sap-datasphere-interactive-mcp";
-export const SERVER_VERSION = "1.6.0";
+export const SERVER_VERSION = "2.0.0";
 
 /**
  * Route every `server.tool(name, description, shape, handler)` registration through the options.

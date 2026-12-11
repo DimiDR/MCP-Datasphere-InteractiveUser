@@ -1,0 +1,29 @@
+{
+  "xsappname": "dsp-mcp",
+  "tenant-mode": "dedicated",
+  "description": "SAP Datasphere MCP - alternative to IAS: XSUAA scopes map 1:1 to MCP scopes (DSP_OIDC_SCOPE_PREFIX=<xsappname>.)",
+  "scopes": [
+    { "name": "$XSAPPNAME.read", "description": "Read catalog, data, monitoring" },
+    { "name": "$XSAPPNAME.write", "description": "Create/update repository objects within the tenant ceiling" },
+    { "name": "$XSAPPNAME.delete", "description": "Delete repository objects within the tenant ceiling" },
+    { "name": "$XSAPPNAME.connections", "description": "Create/edit connections (credentials)" },
+    { "name": "$XSAPPNAME.task-run", "description": "Run/cancel task chains, control replication flows" },
+    { "name": "$XSAPPNAME.admin", "description": "Users and certificates (tenant administration data)" }
+  ],
+  "role-templates": [
+    { "name": "Viewer", "description": "Read only", "scope-references": ["$XSAPPNAME.read"] },
+    { "name": "Operator", "description": "Read and run tasks", "scope-references": ["$XSAPPNAME.read", "$XSAPPNAME.task-run"] },
+    { "name": "Developer", "description": "Read, write, connections, run tasks", "scope-references": ["$XSAPPNAME.read", "$XSAPPNAME.write", "$XSAPPNAME.connections", "$XSAPPNAME.task-run"] },
+    { "name": "Admin", "description": "Everything incl. delete and admin reads", "scope-references": ["$XSAPPNAME.read", "$XSAPPNAME.write", "$XSAPPNAME.delete", "$XSAPPNAME.connections", "$XSAPPNAME.task-run", "$XSAPPNAME.admin"] }
+  ],
+  "role-collections": [
+    { "name": "DSP_MCP_Viewer", "role-template-references": ["$XSAPPNAME.Viewer"] },
+    { "name": "DSP_MCP_Operator", "role-template-references": ["$XSAPPNAME.Operator"] },
+    { "name": "DSP_MCP_Developer", "role-template-references": ["$XSAPPNAME.Developer"] },
+    { "name": "DSP_MCP_Admin", "role-template-references": ["$XSAPPNAME.Admin"] }
+  ],
+  "oauth2-configuration": {
+    "token-validity": 3600,
+    "redirect-uris": ["https://*.cfapps.*.hana.ondemand.com/**", "http://localhost:*/**"]
+  }
+}

@@ -11,8 +11,14 @@ import { listTenants } from "./tenants.js";
 import { stdioServerOptions } from "./tool-runtime.js";
 import { createMcpServer, SERVER_VERSION } from "./tools.js";
 
+/** `--transport=http-streamable` overrides DSP_TRANSPORT (works the same on Windows and Linux shells). */
+function envWithArgs(): NodeJS.ProcessEnv {
+  const flag = process.argv.slice(2).find((a) => a.startsWith("--transport="));
+  return flag ? { ...process.env, DSP_TRANSPORT: flag.slice("--transport=".length) } : process.env;
+}
+
 async function main() {
-  const serverConfig = parseServerConfig();
+  const serverConfig = parseServerConfig(envWithArgs());
   configureAuditFromEnv(serverConfig.transport);
   initTenantRegistry();
   sweepStaleCliDirs();

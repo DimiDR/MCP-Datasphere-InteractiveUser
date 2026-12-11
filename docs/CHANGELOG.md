@@ -5,6 +5,51 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 [Semantic Versioning](https://semver.org/). Entries before 1.4.0 were reconstructed from the Git history;
 the package version stayed at 1.3.0 during that period, so they are grouped by date.
 
+## [2.0.0] - 2026-12-11
+
+Multi-user and multi-tenant server (plan phases 0, 1, 2, 3, 5 of `docs/Mehrbenutzer-Umbauplan.md`).
+Local stdio use keeps working unchanged with the existing `.env`.
+
+### Added
+- **Request context** (`src/context.ts`, AsyncLocalStorage): tenant, principal, effective policy and request id per call;
+  no module-global token/policy state any more. Tool registration moved to a `createMcpServer()` factory (`src/tools.ts`).
+- **Multiple tenants** (`tenants.json` / `DSP_TENANTS_FILE` / `DSP_TENANTS_JSON`, `src/tenant-registry.ts`): per-tenant
+  policy ceiling, token file, CLI home and identity mode; secrets only as references (`env:`, `file:`, `vcap:`).
+  New tool `list_tenants`; optional `tenant` argument in stdio, mandatory for state-changing tools when several tenants exist.
+- **HTTP transport** (`DSP_TRANSPORT=http-streamable`, `src/http-server.ts`): stateless Streamable HTTP with Express 5 and
+  Helmet; routes `/mcp`, `/t/<tenant>/mcp`, optional read-only `/multi/mcp`, `/health`, RFC 9728 metadata.
+- **Client authentication** (`src/auth/`): IAS/OIDC via `jose` (issuer, audience, signature, expiry mandatory; group → profile
+  mapping), API keys for automation; HTTP refuses to start without authentication.
+- **Roles and tool matrix** (`src/tool-policy.ts`): profiles `viewer`, `operator`, `developer`, `admin`; scopes `read`,
+  `write`, `delete`, `connections`, `task-run`, `admin`; every tool has a matrix entry (enforced by a test).
+- **Per-user Datasphere identity** (`src/oauth-code.ts`, `src/token-vault.ts`): personal single-use connect link from
+  `login_interactive`, server-side Authorization Code with PKCE and encrypted state, identity binding (Datasphere user must
+  match the MCP user), AES-256-GCM token vault with key rotation, error code `RECONNECT_REQUIRED`.
+- **Audit** (`src/audit.ts`): structured events with request id, user and tenant, central redaction; sinks stderr/file.
+- **Rate limits** (`src/rate-limit.ts`): per user on MCP routes, per IP on `/connect` and `/callback`.
+- **Operations**: `Dockerfile` (node:22-alpine, tini, non-root, healthcheck), `mta.yaml` (IAS application, user-provided
+  secrets service, one instance), `manifest.yml`, `xs-security.json`, GitHub Actions CI, `docs/Betrieb-Mehrbenutzer.md`.
+
+### Changed
+- **Breaking:** Node.js ≥ 22; `@modelcontextprotocol/sdk` ^1.32.2; new dependencies `express`, `jose`, `helmet`.
+- **Breaking (library use):** `cacheKey(scope, parts)` requires a tenant/principal scope; `src/index.ts` is only the entry point.
+- Cache keys are partitioned by tenant and principal (no cross-user leaks of Data-Access-Control-filtered results).
+- Token refresh is single-flight per tenant/principal slot instead of per process.
+- The CLI secrets file contains only `tenantUrl` and `access_token` by default (`DSP_CLI_SECRETS_MODE=full` restores the
+  old content in stdio); the access token is refreshed up front for the command's timeout. Per-call directories are removed
+  in `finally`; stale `dsp-mcp-cli-*` directories are swept at startup.
+- CLI spawns use a fair queue (per user, per tenant, global).
+- `create_folder` / `move_objects_to_folder` check the write safeguard before reading the tenant.
+
+### Security / Safeguards
+- A shared Datasphere identity is always read-only over HTTP; the aggregated route is read-only.
+- Over HTTP, `login_interactive` never opens a browser, `logout` never removes a shared token, and server file paths
+  (`working_directory`, `--file-path`) are disabled unless confined to `DSP_HTTP_WORKSPACE`.
+- `Origin` validation on MCP routes (DNS rebinding), body size limit, inline secrets in `tenants.json` rejected.
+
+### Fixed
+- A memory-only token (`DSP_TOKEN_FILE=none`) is no longer dropped when it expires, so its refresh token is used.
+
 ## [1.6.0] - 2026-12-11
 
 ### Added

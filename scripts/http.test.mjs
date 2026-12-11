@@ -102,6 +102,13 @@ test("server config fails closed", () => {
   assert.throws(() => parseServerConfig({ DSP_TRANSPORT: "sse" }), /DSP_TRANSPORT/);
   assert.equal(parseServerConfig({ DSP_TRANSPORT: "http" }).transport, "http-streamable");
   assert.equal(parseServerConfig({}).host, "127.0.0.1", "binds to localhost unless configured");
+  const vcap = JSON.stringify({ "user-provided": [{ name: "dsp-mcp-secrets", credentials: { apiKeys: `${KEYS.viewer}:viewer:from-vcap` } }] });
+  assert.equal(parseServerConfig({ DSP_API_KEYS_REF: "vcap:dsp-mcp-secrets/apiKeys", VCAP_SERVICES: vcap }).apiKeys[0].name, "from-vcap");
+  const ias = JSON.stringify({ identity: [{ name: "dsp-mcp-ias", credentials: { url: "https://t.accounts.ondemand.com", clientid: "ias-client" } }] });
+  const fromIas = parseServerConfig({ DSP_OIDC_VCAP_SERVICE: "dsp-mcp-ias", VCAP_SERVICES: ias });
+  assert.equal(fromIas.oidc.issuer, "https://t.accounts.ondemand.com");
+  assert.equal(fromIas.oidc.audience, "ias-client");
+  assert.throws(() => parseServerConfig({ DSP_OIDC_VCAP_SERVICE: "missing", VCAP_SERVICES: ias }), /not bound/);
 });
 
 test("health is public, MCP routes require a bearer token", async () => {

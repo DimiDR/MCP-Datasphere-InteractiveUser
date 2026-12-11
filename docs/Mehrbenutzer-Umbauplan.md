@@ -5,6 +5,8 @@ Vergleich: ARC-1 (`C:\Users\rybak\Downloads\Apps\arc-1`, `package.json` und `mta
 
 > **Kurzfazit:** Der Datasphere-MCP ist heute ein **Ein-Personen-Werkzeug** (stdio, ein Token, ein Tenant, ein Policy-Satz pro Prozess). Für Mehrbenutzer und mehrere Systeme muss er in drei Dingen umgebaut werden: **Transport + MCP-Authentifizierung**, **Identität pro Aufruf** (Token-Tresor statt `.token.json`) und **Konfiguration pro Tenant** statt `.env`-Singleton. ARC-1 liefert dafür ein gutes Vorbild für Transport, Auth, Policy, Audit und Deployment. **Nicht** übertragbar ist der SAP-Anbindungsteil (Cloud Connector, Destination Service, ADT): Datasphere hat eigene OAuth-Clients, und die Pro-Benutzer-Weitergabe ist dort nur teilweise dokumentiert (siehe Abschnitt 6).
 
+> **Umsetzungsstand (Branch `feature/multi-user-v2`, Version 2.0.0):** Phasen 0, 1, 2, 3 und 5 sind umgesetzt (je ein Commit). Phase 4 (SAML-Bearer) bleibt geparkt, Phase 6 (REST statt CLI) ist offen. Betrieb und Einrichtung: [Betrieb-Mehrbenutzer.md](Betrieb-Mehrbenutzer.md). Abschnitt 1 beschreibt weiterhin den Ausgangszustand 1.6.0.
+
 ---
 
 ## 1. Ist-Zustand des Datasphere-MCP
