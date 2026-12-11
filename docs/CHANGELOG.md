@@ -5,6 +5,29 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 [Semantic Versioning](https://semver.org/). Entries before 1.4.0 were reconstructed from the Git history;
 the package version stayed at 1.3.0 during that period, so they are grouped by date.
 
+## [2.2.0] - 2026-12-11
+
+Alle Befehle der CLI-Discovery 2026.24 über `datasphere_cli_run`, gesperrt über einen `.env`-Schalter. 55 Tools.
+
+### Hinzugefügt
+- **`DSP_ALLOW_EXTENDED_CLI`** (Standard `false`, tenants.json: `policy.allowExtendedCli`) schaltet die 123 bisher
+  gesperrten CLI-Befehle frei: `users`, `global-roles`, `scoped-roles`, `dbusers`, `spaces create/save/delete/users`,
+  `spaces connections delete`, `marketplace` (58 Befehle), `catalog data-products`, `configuration`, `tasks`
+  (chains, replication-flows, logs, consent), `job-status`, `workload` und `objects packages export`. Abdeckung jetzt
+  246 von 246 Discovery-Befehlen (vorher 123).
+- Optionen je Befehl exakt aus der CLI-Hilfe (Discovery 2026.24, `src/cli-extended.ts`); `dbusers`-/Verbindungs-
+  Payloads nur per `--file-path`; Löschbefehle bekommen `--force`, wenn der Befehl es anbietet.
+- Audit-Ereignis `extended_cli_command` für jeden ausgeführten erweiterten Befehl.
+- Tests: `scripts/cli-extended.test.mjs` (alle 123 Befehle gesperrt/entsperrt, Read/Write/Delete, Spaces,
+  Auth-Sperre, HTTP-Rolle `admin`, tenants.json, Audit).
+
+### Geändert
+- Schreibende erweiterte Befehle brauchen zusätzlich `DSP_ALLOW_WRITE=true`, löschende (`delete`, `remove`,
+  `revoke`, `mass-delete`, `uninstall`, `leave`) `DSP_ALLOW_DELETE=true`; Befehle mit Space brauchen die Space in
+  `DSP_ALLOWED_WRITE_SPACES`. Im HTTP-Modus verlangen alle erweiterten Befehle den Scope `admin` (plus `write`/`delete`).
+- `login`, `logout`, `config` (cache/host/secrets/passcode-url) und `help` bleiben dauerhaft gesperrt, auch mit
+  `DSP_ALLOW_EXTENDED_CLI=true`, weil der MCP die CLI-Authentifizierung selbst verwaltet.
+
 ## [2.1.0] - 2026-12-11
 
 Behebung der Audit-Befunde zu CLI-Wrapper, Allowlist und OData. 55 Tools.

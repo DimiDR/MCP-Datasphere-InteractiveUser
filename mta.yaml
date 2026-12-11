@@ -1,6 +1,6 @@
 _schema-version: "3.1"
 ID: dsp-mcp
-version: 2.1.0
+version: 2.2.0
 description: SAP Datasphere Interactive MCP - multi-user HTTP server (BTP Cloud Foundry)
 
 # ──────────────────────────────────────────────────────────────────────
@@ -16,7 +16,7 @@ description: SAP Datasphere Interactive MCP - multi-user HTTP server (BTP Cloud 
 #      Interactive Usage OAuth client (per-user tenants).
 #   4. In IAS: groups for viewer/developer/admin, and the "groups" attribute in the token.
 #
-# Build + deploy:  mbt build && cf deploy mta_archives/dsp-mcp_2.1.0.mtar
+# Build + deploy:  mbt build && cf deploy mta_archives/dsp-mcp_2.2.0.mtar
 # Keep instances: 1 - token refresh single-flight, rate limits, CLI queue and connect nonces are per process.
 # XSUAA instead of IAS: see xs-security.json and docs/Betrieb-Mehrbenutzer.md.
 # ──────────────────────────────────────────────────────────────────────

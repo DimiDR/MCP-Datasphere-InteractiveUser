@@ -16,6 +16,7 @@
         "allowRead": true,
         "allowWrite": true,
         "allowDelete": false,
+        "allowExtendedCli": false,
         "writeSpaces": ["DEV_SPACE"],
         "writeObjectPrefixes": ["Z_MCP_"],
         "readObjectPrefixes": []

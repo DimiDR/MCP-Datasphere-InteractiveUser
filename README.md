@@ -147,7 +147,48 @@ than the installed CLI; it matters only when commands are rejected as unknown
 | Tool | Role |
 |------|------|
 | `datasphere_cli_status` | Is the CLI installed? Is this MCP logged in? |
-| `datasphere_cli_run` | Run approved object CRUD (incl. `logical-tables`, `packages`; delete with `--force` / `--delete-anyway` behind `DSP_ALLOW_DELETE`), `move-to-folder`, Space read/list and `spaces connections list/get/validate/create/edit` commands as an argv array |
+| `datasphere_cli_run` | Run approved object CRUD (incl. `logical-tables`, `packages`; delete with `--force` / `--delete-anyway` behind `DSP_ALLOW_DELETE`), `move-to-folder`, Space read/list and `spaces connections list/get/validate/create/edit` commands as an argv array; since 2.2.0 also **all other commands of the CLI discovery 2026.24** behind `DSP_ALLOW_EXTENDED_CLI` (see [Extended CLI commands](#extended-cli-commands-since-220)) |
+
+### Extended CLI commands (since 2.2.0)
+
+All 246 commands of the tenant CLI discovery document 2026.24 are reachable through `datasphere_cli_run`. The 123
+commands that were blocked before 2.2.0 are locked by **one** switch, `DSP_ALLOW_EXTENDED_CLI=false` (default;
+tenants.json: `policy.allowExtendedCli`):
+
+| Group | Commands |
+|---|---|
+| `users` | list, create, update, delete |
+| `global-roles` | list, users list/add/remove |
+| `scoped-roles` | list, read, create, update, delete, scopes read/add/remove, users read/add/remove |
+| `dbusers` | list, create, update, delete, password reset, certificate distinguishedname |
+| `spaces` | create, save, delete, users read/add/update/remove, connections delete |
+| `marketplace` | providers, products, products-by-provider, contexts-by-provider, licenses-by-provider, releases (58 commands incl. keys, lifecycle, publish/lock) |
+| `catalog` | data-products install/uninstall |
+| `configuration` | certificates list, system-connections list/authorize |
+| `tasks` | chains run/retry/cancel, replication-flows run/pause/resume/stop/status/…-object, logs list/get/get-extended, consent get/give/revoke |
+| `job-status`, `workload` | job-status get, workload list/update |
+| `objects packages` | export |
+
+Gates, in this order (all must pass):
+
+1. `DSP_ALLOW_EXTENDED_CLI=true` — otherwise every extended command is rejected with
+   `Safeguard: command '…' is not approved: extended CLI commands are locked by DSP_ALLOW_EXTENDED_CLI=false …`.
+2. Exact option allowlist per command (taken from the CLI help of discovery 2026.24); `--host`, `--secrets-file` and
+   unknown options are rejected. Payloads of `dbusers` and `spaces connections` only via `--file-path`.
+3. Operation switch: reads (list/read/get/status) need `DSP_ALLOW_READ`; writes (create/update/add/run/publish/…)
+   need `DSP_ALLOW_WRITE=true`; deletes (delete/remove/revoke/mass-delete/uninstall/leave) need `DSP_ALLOW_DELETE=true`.
+   Commands with `--space`/`--space-id`/`--spaces` require an explicit Space, and writes/deletes require every
+   Space in `DSP_ALLOWED_WRITE_SPACES`. Tenant-wide commands (users, roles, marketplace, …) have no Space.
+   `--technical-name`/`--object`/`--objectname` (and the connection `--name`) follow the object name prefixes.
+   Deletes get `--force` appended when the command offers it (no interactive prompt).
+4. HTTP multi-user mode: every extended command needs the user scope **`admin`** (plus `write`/`delete` for
+   writes/deletes); the tenant switch AND the role must allow it. Every executed extended command is written to the
+   audit log as `extended_cli_command` (in addition to `tool_call_start`/`tool_call_end`).
+
+Permanently blocked, also with `DSP_ALLOW_EXTENDED_CLI=true`: `login`, `logout`, `config` (`cache`, `host`,
+`secrets`, `passcode-url`) and `help`. The MCP owns authentication (vault tokens, per-call secrets file, temp HOME
+and its own `config cache init` retry); these commands would start a second OAuth flow, overwrite or reveal the
+CLI secrets, change the default host or the discovery cache.
 
 There is **no** MCP tool per CLI command. Consumption tools (`login_interactive`, `search_catalog`, `query_*`, …) never call the CLI. `list_table_names` and `get_space_runs_in_window` use it internally for read-only enumeration.
 
@@ -246,6 +287,7 @@ Existing installations now default to read-only. Configure these variables in `.
 DSP_ALLOW_READ=true
 DSP_ALLOW_WRITE=true
 DSP_ALLOW_DELETE=false
+DSP_ALLOW_EXTENDED_CLI=false
 DSP_ALLOWED_WRITE_SPACES=MY_DEV_SPACE,MY_TEST_SPACE
 DSP_ALLOW_READ_OBJECT_PREFIXES=SOURCE_,HRA
 DSP_ALLOW_WRITE_OBJECT_PREFIXES=ABZ*
@@ -258,6 +300,7 @@ This example allows reading objects starting with `SOURCE_` or `HRA` across SAP-
 | `DSP_ALLOW_READ` | `true` | Allow catalog, metadata, OData and CLI reads, including cached data |
 | `DSP_ALLOW_WRITE` | `false` | Allow object create/update, including their automatic deployment, and task chain / replication flow control |
 | `DSP_ALLOW_DELETE` | `false` | Independently allow object deletion |
+| `DSP_ALLOW_EXTENDED_CLI` | `false` | Unlock the extended CLI commands (users, roles, dbusers, spaces lifecycle, marketplace, tasks, …); writes/deletes still need `DSP_ALLOW_WRITE`/`DSP_ALLOW_DELETE`, HTTP needs the `admin` role |
 | `DSP_ALLOWED_WRITE_SPACES` | empty | Exact, case-sensitive Space IDs allowed for both write and delete; comma-separated; empty allows none |
 | `DSP_ALLOW_WRITE_OBJECT_PREFIXES` | empty | Optional case-sensitive prefixes for create/update/delete; comma-separated; empty means no name restriction |
 | `DSP_ALLOW_READ_OBJECT_PREFIXES` | empty | Independent case-sensitive prefixes for object reads, metadata, queries, catalog/search and CLI lists; empty means no read-name restriction |
@@ -278,7 +321,7 @@ Deletion checks the explicit `--technical-name`. Create/update check the names i
 
 With naming restrictions enabled, supported object roots are `definitions`, `dataflows`, `transformationflows` and `taskchains`, with the appropriate root required for the command. Metadata fields `meta`, `version` and `$version` are accepted. Unknown sections (including `i18n` and `namespace`), unsupported export formats, malformed JSON and missing/ambiguous object names are rejected rather than passed through unchecked. The CLI executes a private snapshot of the validated JSON, also on a retry; later changes to the original input file cannot change that payload.
 
-The CLI bridge accepts `objects <type> list/read/create/update/delete` and `spaces list/read`. An explicit `--space` (or `-y`) is mandatory except for `spaces list`. Use long options: short flags such as `-F` have different meanings per command and are rejected. Duplicate options, unknown commands/options, credential overrides and tenant overrides are rejected before authentication or execution. Administrative commands, task execution, bulk Space imports and standalone deployment commands are blocked, even when write/delete is enabled. The internal CLI cache initialization retry remains available. `--force` is injected only for authorized object deletions.
+The CLI bridge accepts `objects <type> list/read/create/update/delete` and `spaces list/read`. An explicit `--space` (or `-y`) is mandatory except for `spaces list`. Use long options: short flags such as `-F` have different meanings per command and are rejected. Duplicate options, unknown commands/options, credential overrides and tenant overrides are rejected before authentication or execution. Administrative commands, task execution, bulk Space imports and the other extended commands are blocked unless `DSP_ALLOW_EXTENDED_CLI=true` (see [Extended CLI commands](#extended-cli-commands-since-220)); `login`, `logout`, `config` and `help` stay blocked. The internal CLI cache initialization retry remains available. `--force` is injected only for authorized object deletions.
 
 This is a safeguard for operations through this MCP, not a replacement for SAP permissions. The Space restriction checks the target of the command; it does not analyze dependencies or cross-Space sharing inside object definitions. Direct CLI use outside the MCP is unaffected. Authentication/status and local logout/cache maintenance remain available with reads disabled.
 
