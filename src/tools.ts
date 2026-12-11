@@ -25,7 +25,7 @@ import {
   queryRelationalEntity,
   warmCache,
 } from "./datasphere.js";
-import { authStatus, clearToken, loginInteractive, slotFor } from "./oauth.js";
+import { authStatus, clearToken, currentSlot, loginInteractive, slotFor } from "./oauth.js";
 import { datasphereCliRun, datasphereCliStatus } from "./cli.js";
 import { listTableNames, tableTypes } from "./tables.js";
 import { createFolder, listFolders, moveObjectsToFolder } from "./folders.js";
@@ -180,6 +180,10 @@ function registerTools(server: McpServer): void {
     },
     async ({ open_browser, timeout_seconds }) => {
       try {
+        if (currentContext().transport === "http") {
+          // Never open a browser or a localhost listener on the server.
+          throw new Error(`Tenant '${currentTenant().id}' uses a shared Datasphere token that the operator provisions (npm run login / DSP_ACCESS_TOKEN on the server). Shared tokens are read-only over HTTP.`);
+        }
         const result = await loginInteractive({
           openBrowser: open_browser,
           timeoutMs: (timeout_seconds ?? 300) * 1000,
@@ -192,9 +196,17 @@ function registerTools(server: McpServer): void {
   );
 
   server.tool("logout", "Delete stored OAuth token (DSP_TOKEN_FILE / .token.json) and clear in-memory API cache.", {}, async () => {
-    clearToken();
-    clearOwnCache();
-    return text({ ok: true, message: "Token and cache cleared." });
+    try {
+      const slot = currentSlot();
+      if (currentContext().transport === "http" && !slot.perUser) {
+        throw new Error(`Tenant '${slot.tenant.id}' uses a shared Datasphere token; it cannot be removed over HTTP.`);
+      }
+      clearToken(slot);
+      clearOwnCache();
+      return text({ ok: true, message: "Token and cache cleared." });
+    } catch (e) {
+      return err(e);
+    }
   });
 
   server.tool("clear_cache", "Clear in-memory TTL cache for metadata, service documents, and catalog lists.", {}, async () => {

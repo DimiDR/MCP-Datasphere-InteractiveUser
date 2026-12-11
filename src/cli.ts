@@ -3,14 +3,15 @@ import {
   existsSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmdirSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { config } from "./config.js";
-import { currentCacheScope, currentPolicy, currentTenant } from "./context.js";
+import { currentCacheScope, currentContext, currentPolicy, currentTenant } from "./context.js";
 import { authorizeCli } from "./policy.js";
 import { cacheKey, cliCache, clearCache } from "./cache.js";
 import { Semaphore } from "./http.js";
@@ -541,6 +542,37 @@ export async function datasphereCliStatus(): Promise<CliStatus> {
   };
 }
 
+let httpWorkspace: string | undefined;
+
+/** HTTP mode: confine working_directory and --file-path to this server directory (undefined = no file paths). */
+export function configureHttpWorkspace(path: string | undefined): void {
+  httpWorkspace = path ? resolve(path) : undefined;
+}
+
+function inside(root: string, path: string): boolean {
+  const rel = relative(root, path);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/**
+ * Remote callers must not make the server read arbitrary local files (payloads are uploaded to the tenant).
+ * Paths are resolved through symlinks before the containment check.
+ */
+function assertHttpFileAccess(cwd: string, args: string[], requestedCwd: boolean): void {
+  if (currentContext().transport !== "http") return;
+  const fileArgs = args.flatMap((a, i) => (a === "--file-path" ? [args[i + 1]] : a.startsWith("--file-path=") ? [a.slice(12)] : []));
+  if (!requestedCwd && !fileArgs.length) return;
+  if (!httpWorkspace) {
+    throw new Error("Safeguard: server file paths (working_directory, --file-path) are disabled over HTTP. Pass JSON with --input, or have the operator set DSP_HTTP_WORKSPACE.");
+  }
+  const root = realpathSync(httpWorkspace);
+  const real = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
+  if (!inside(root, real(cwd))) throw new Error("Safeguard: working_directory must be inside DSP_HTTP_WORKSPACE.");
+  for (const f of fileArgs) {
+    if (!inside(root, real(resolve(cwd, f)))) throw new Error("Safeguard: --file-path must be inside DSP_HTTP_WORKSPACE.");
+  }
+}
+
 export async function datasphereCliRun(options: {
   args: string[];
   workingDirectory?: string;
@@ -550,9 +582,11 @@ export async function datasphereCliRun(options: {
 }): Promise<CliRunResult> {
   const sanitized = authorizeCli(currentPolicy(), options.args);
 
-  const cwd = options.workingDirectory
-    ? resolve(options.workingDirectory)
-    : config.root;
+  const overHttp = currentContext().transport === "http";
+  const cwd = overHttp
+    ? (options.workingDirectory ? resolve(httpWorkspace ?? config.root, options.workingDirectory) : httpWorkspace ?? config.root)
+    : options.workingDirectory ? resolve(options.workingDirectory) : config.root;
+  assertHttpFileAccess(cwd, sanitized, Boolean(options.workingDirectory));
   if (!existsSync(cwd)) {
     throw new Error(`working_directory does not exist: ${cwd}`);
   }

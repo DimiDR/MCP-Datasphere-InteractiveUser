@@ -1,4 +1,5 @@
 import type { Scope } from "./context.js";
+import type { Policy } from "./policy.js";
 
 /**
  * Central tool -> scope matrix (pattern: ARC-1 ACTION_POLICY). Every registered tool must have an entry;
@@ -98,4 +99,40 @@ export function toolMayWrite(name: string, args: Record<string, unknown> | undef
   if (scope !== "read" && scope !== "admin") return true;
   if (name === "datasphere_cli_run") return cliArgsScopes(args?.args).length > 0;
   return false;
+}
+
+/** Scopes a concrete call needs: the tool's scope plus, for the generic CLI runner, the command's scopes. */
+export function requiredScopes(name: string, args: Record<string, unknown> | undefined): Scope[] {
+  const scopes = new Set<Scope>([toolScope(name)]);
+  if (name === "datasphere_cli_run") for (const s of cliArgsScopes(args?.args)) scopes.add(s);
+  return [...scopes];
+}
+
+export type EffectivePolicyInput = Readonly<{
+  tenantPolicy: Policy;
+  scopes: readonly Scope[];
+  tool: string;
+  /** Aggregated multi-tenant route: read-only by design (ARC-1 ADR-0006). */
+  readOnlyRoute?: boolean;
+  /** HTTP caller on a tenant whose Datasphere identity is a shared token: read-only (plan phase 2). */
+  sharedIdentityOverHttp?: boolean;
+}>;
+
+/**
+ * Server ceiling (tenant policy) AND user scopes AND route/identity restrictions. Roles can only narrow
+ * the tenant policy, never widen it. Datasphere's own authorization is the third, independent gate.
+ */
+export function effectivePolicy(input: EffectivePolicyInput): Policy {
+  const base = input.tenantPolicy;
+  const has = new Set(input.scopes);
+  const toolScopeName = toolScope(input.tool);
+  // Task runs and connection writes use the "write" operation internally but have their own scope.
+  const writeScope: Scope = toolScopeName === "task-run" ? "task-run" : toolScopeName === "connections" ? "connections" : "write";
+  const locked = Boolean(input.readOnlyRoute || input.sharedIdentityOverHttp);
+  return Object.freeze({
+    ...base,
+    read: base.read && has.has("read"),
+    write: base.write && has.has(writeScope) && !locked,
+    delete: base.delete && has.has("delete") && !locked,
+  });
 }
