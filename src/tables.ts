@@ -1,5 +1,5 @@
 import { datasphereCliRun, type CliRunResult } from "./cli.js";
-import { config } from "./config.js";
+import { currentPolicy, currentTenant } from "./context.js";
 import { assertOperation, objectNameAllowed } from "./policy.js";
 import { mapLimit } from "./http.js";
 
@@ -27,7 +27,7 @@ export async function listTableNames(options: {
   top?: number;
   skip?: number;
 } = {}, run: Runner = datasphereCliRun) {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   const { spaceId, tableType = "all", top = 100, skip = 0 } = options;
   if (spaceId !== undefined && !/^[A-Za-z0-9_]+$/.test(spaceId)) {
     throw new Error("Safeguard: invalid technical Space ID.");
@@ -75,7 +75,7 @@ export async function listTableNames(options: {
         for (const row of rows) {
           const name = typeof row === "string" ? row : (row as { technicalName?: unknown } | null)?.technicalName;
           if (typeof name !== "string" || !name) throw new Error(`Table inventory unavailable: invalid table name in ${space}/${type}.`);
-          if (objectNameAllowed(config.policy, name, "read")) names.add(name);
+          if (objectNameAllowed(currentPolicy(), name, "read")) names.add(name);
         }
         offset += rawCount;
         if (offset > 100_000) throw new Error(`Table inventory exceeds the safety limit in ${space}/${type}; no complete inventory can be reported.`);
@@ -94,7 +94,7 @@ export async function listTableNames(options: {
   const value = tables.slice(skip, skip + top);
   const hasMore = skip + value.length < tables.length;
   return {
-    tenant_url: config.datasphere.tenantUrl,
+    tenant_url: currentTenant().tenantUrl,
     scope: "Accessible design-time tables only; SAP authorizations and DSP_ALLOW_READ_OBJECT_PREFIXES apply. Views and analytical models are excluded.",
     enumeration_complete: true,
     total_count: tables.length,

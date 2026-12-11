@@ -1,3 +1,5 @@
+import type { CacheScope } from "./context.js";
+
 type CacheEntry<T> = {
   value: T;
   expiresAt: number;
@@ -96,6 +98,12 @@ export class TtlCache {
     }
   }
 
+  /** Drop all entries (and in-flight fetches) whose key starts with `prefix`. */
+  clearPrefix(prefix: string): void {
+    for (const key of [...this.store.keys()]) if (key.startsWith(prefix)) this.store.delete(key);
+    for (const key of [...this.inflight.keys()]) if (key.startsWith(prefix)) this.inflight.delete(key);
+  }
+
   clear(): void {
     this.generation++;
     this.store.clear();
@@ -154,10 +162,21 @@ export const cliCache = new TtlCache(
 /** @deprecated use metadataCache */
 export const cache = metadataCache;
 
-export function clearCache(): void {
-  metadataCache.clear();
-  queryCache.clear();
-  cliCache.clear();
+/**
+ * Without a scope: clear everything (used after mutations, which may change what any user sees).
+ * With a scope: clear only that tenant/principal partition (logout, clear_cache of one user).
+ */
+export function clearCache(scope?: CacheScope): void {
+  if (!scope) {
+    metadataCache.clear();
+    queryCache.clear();
+    cliCache.clear();
+    return;
+  }
+  const prefix = `${scopePrefix(scope)}:`;
+  metadataCache.clearPrefix(prefix);
+  queryCache.clearPrefix(prefix);
+  cliCache.clearPrefix(prefix);
 }
 
 export function getCacheStats(): CacheStats {
@@ -168,6 +187,15 @@ export function getCacheStats(): CacheStats {
   };
 }
 
-export function cacheKey(parts: string[]): string {
-  return parts.join(":");
+function scopePrefix(scope: CacheScope): string {
+  if (!scope?.tenantId || !scope?.principalHash) throw new Error("cacheKey requires a tenant and principal scope.");
+  return `${scope.tenantId}:${scope.principalHash}`;
+}
+
+/**
+ * Cache keys always start with tenant and principal (type-enforced): Datasphere filters results by the
+ * caller's Data Access Controls, so an entry must never be shared across users or tenants.
+ */
+export function cacheKey(scope: CacheScope, parts: string[]): string {
+  return [scopePrefix(scope), ...parts].join(":");
 }

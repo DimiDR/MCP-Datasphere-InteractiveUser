@@ -1,6 +1,6 @@
 import { datasphereCliRun, parseCliJson, type CliRunResult } from "./cli.js";
 import { assertObjectName, assertOperation, connectionTypeIds } from "./policy.js";
-import { config } from "./config.js";
+import { currentPolicy } from "./context.js";
 import { filterNamedList, redactSecrets } from "./read-safeguard.js";
 
 /**
@@ -31,39 +31,39 @@ export function redactText(text: string): string {
 
 function checkName(name: string, operation: "read" | "write"): void {
   if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(name)) throw new Error(`Safeguard: invalid connection name '${name}'.`);
-  assertObjectName(config.policy, name, operation);
+  assertObjectName(currentPolicy(), name, operation);
 }
 
 export async function cliListConnections(spaceId: string, options: { top?: number; skip?: number } = {}, run: Runner = datasphereCliRun) {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   const args = ["spaces", "connections", "list", "--space", spaceId, "--top", String(options.top ?? 100), "--skip", String(options.skip ?? 0)];
   const data = output(await run({ args }), "spaces connections list");
-  return { space_id: spaceId, via: "cli", connections: filterNamedList(config.policy, data, "connection") };
+  return { space_id: spaceId, via: "cli", connections: filterNamedList(currentPolicy(), data, "connection") };
 }
 
 export async function cliGetConnection(spaceId: string, name: string, run: Runner = datasphereCliRun) {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   checkName(name, "read");
   const data = output(await run({ args: ["spaces", "connections", "get", "--space", spaceId, "--name", name] }), "spaces connections get");
   return { space_id: spaceId, connection: name, via: "cli", definition: data };
 }
 
 export async function cliValidateConnection(spaceId: string, name: string, run: Runner = datasphereCliRun) {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   checkName(name, "read");
   const data = output(await run({ args: ["spaces", "connections", "validate", "--space", spaceId, "--name", name] }), "spaces connections validate");
   return { space_id: spaceId, connection: name, via: "cli", validation: data };
 }
 
 export async function cliCreateConnection(spaceId: string, typeId: string, filePath: string, run: Runner = datasphereCliRun) {
-  assertOperation(config.policy, "write", spaceId);
+  assertOperation(currentPolicy(), "write", spaceId);
   if (!(connectionTypeIds as readonly string[]).includes(typeId)) throw new Error(`Unknown connection type '${typeId}'.`);
   const data = output(await run({ args: ["spaces", "connections", "create", "--space", spaceId, "--type-id", typeId, "--file-path", filePath] }), "spaces connections create");
   return { space_id: spaceId, type_id: typeId, via: "cli", result: data };
 }
 
 export async function cliEditConnection(spaceId: string, name: string, filePath: string, run: Runner = datasphereCliRun) {
-  assertOperation(config.policy, "write", spaceId);
+  assertOperation(currentPolicy(), "write", spaceId);
   checkName(name, "write");
   const data = output(await run({ args: ["spaces", "connections", "edit", "--space", spaceId, "--name", name, "--file-path", filePath] }), "spaces connections edit");
   return { space_id: spaceId, connection: name, via: "cli", result: data };

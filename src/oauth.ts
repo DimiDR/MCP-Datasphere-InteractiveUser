@@ -4,7 +4,8 @@ import { readFileSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { URL } from "node:url";
 import open from "open";
-import { config } from "./config.js";
+import { currentContext, currentTenant, principalHash, type Principal } from "./context.js";
+import { DEFAULT_TENANT_ID, type TenantConfig } from "./tenants.js";
 import { dspFetch } from "./http.js";
 
 export type TokenSet = {
@@ -18,8 +19,47 @@ export type TokenSet = {
   env_token_hash?: string;
 };
 
-let memoryToken: TokenSet | null = null;
-let envTokenChecked = false;
+/**
+ * Where a token lives. Shared/local identities use the tenant token file (stdio behaviour as before);
+ * per-user identities use a pluggable persistence (encrypted vault, see token-vault.ts).
+ */
+export type TokenSlot = Readonly<{
+  /** `tenant|owner`; single-flight refresh and memory cache are per slot, never per process. */
+  key: string;
+  tenant: TenantConfig;
+  file: string | null;
+  envImport: boolean;
+  perUser: boolean;
+}>;
+
+export interface TokenPersistence {
+  load(key: string): TokenSet | null;
+  save(key: string, token: TokenSet): void;
+  delete(key: string): void;
+}
+
+let perUserPersistence: TokenPersistence | null = null;
+
+/** Install the store for per-user tokens (HTTP mode). Without one, per-user tokens are memory-only. */
+export function setPerUserTokenPersistence(persistence: TokenPersistence | null): void {
+  perUserPersistence = persistence;
+}
+
+export function slotFor(tenant: TenantConfig, principal: Principal): TokenSlot {
+  const perUser = principal.kind !== "local" && tenant.identity === "per-user";
+  if (!perUser) {
+    return { key: `${tenant.id}|shared`, tenant, file: tenant.tokenFile, envImport: tenant.envTokenImport, perUser: false };
+  }
+  return { key: `${tenant.id}|${principalHash(principal)}`, tenant, file: null, envImport: false, perUser: true };
+}
+
+export function currentSlot(): TokenSlot {
+  const ctx = currentContext();
+  return slotFor(ctx.tenant, ctx.principal);
+}
+
+const memoryTokens = new Map<string, TokenSet>();
+const envTokenChecked = new Set<string>();
 
 function tokenFromEnvironment(): TokenSet | null {
   const accessToken = process.env.DSP_ACCESS_TOKEN?.trim();
@@ -52,54 +92,75 @@ function tokenFromEnvironment(): TokenSet | null {
   };
 }
 
-export function loadToken(): TokenSet | null {
-  if (memoryToken && !isExpired(memoryToken)) {
-    return memoryToken;
-  }
-  let stored: TokenSet | null = null;
+function readPersisted(slot: TokenSlot): TokenSet | null {
   try {
-    if (config.tokenFile && existsSync(config.tokenFile)) {
-      stored = JSON.parse(readFileSync(config.tokenFile, "utf8")) as TokenSet;
+    if (slot.perUser) return perUserPersistence?.load(slot.key) ?? null;
+    if (slot.file && existsSync(slot.file)) {
+      return JSON.parse(readFileSync(slot.file, "utf8")) as TokenSet;
     }
   } catch {
-    // An invalid token file can be replaced by environment tokens.
+    // An invalid token file can be replaced by environment tokens / a new login.
   }
-  if (!envTokenChecked) {
-    const supplied = tokenFromEnvironment();
-    if (supplied && supplied.env_token_hash !== stored?.env_token_hash) {
-      saveToken(supplied);
-      envTokenChecked = true;
-      return memoryToken;
-    }
-    envTokenChecked = true;
-  }
-  memoryToken = stored;
-  return stored;
+  return null;
 }
 
-export function saveToken(token: TokenSet): void {
+export function loadToken(slot: TokenSlot = currentSlot()): TokenSet | null {
+  const memory = memoryTokens.get(slot.key);
+  if (memory && !isExpired(memory)) {
+    return memory;
+  }
+  const stored = readPersisted(slot);
+  if (slot.envImport && !envTokenChecked.has(slot.key)) {
+    envTokenChecked.add(slot.key);
+    const supplied = tokenFromEnvironment();
+    if (supplied && supplied.env_token_hash !== stored?.env_token_hash) {
+      saveToken(supplied, slot);
+      return memoryTokens.get(slot.key) ?? null;
+    }
+  }
+  if (stored) {
+    memoryTokens.set(slot.key, stored);
+    return stored;
+  }
+  // Memory-only slot (no file, no per-user store): keep the expired token so its refresh token can be used.
+  const memoryOnly = slot.perUser ? !perUserPersistence : !slot.file;
+  if (memory && memoryOnly) return memory;
+  memoryTokens.delete(slot.key);
+  return null;
+}
+
+export function saveToken(token: TokenSet, slot: TokenSlot = currentSlot()): void {
   const expiresAt =
     token.expires_at ??
     (token.expires_in
       ? Date.now() + Math.max(0, token.expires_in - 60) * 1000
       : undefined);
-  memoryToken = {
+  const normalized: TokenSet = {
     ...token,
     expires_at: expiresAt,
     obtained_at: token.obtained_at || new Date().toISOString(),
   };
-  if (!config.tokenFile) return;
-  writeFileSync(config.tokenFile, JSON.stringify(memoryToken, null, 2), {
+  memoryTokens.set(slot.key, normalized);
+  if (slot.perUser) {
+    perUserPersistence?.save(slot.key, normalized);
+    return;
+  }
+  if (!slot.file) return;
+  writeFileSync(slot.file, JSON.stringify(normalized, null, 2), {
     encoding: "utf8",
     mode: 0o600,
   });
 }
 
-export function clearToken(): void {
-  memoryToken = null;
-  envTokenChecked = true; // Logout must not immediately re-import environment tokens.
-  if (config.tokenFile && existsSync(config.tokenFile)) {
-    unlinkSync(config.tokenFile);
+export function clearToken(slot: TokenSlot = currentSlot()): void {
+  memoryTokens.delete(slot.key);
+  envTokenChecked.add(slot.key); // Logout must not immediately re-import environment tokens.
+  if (slot.perUser) {
+    perUserPersistence?.delete(slot.key);
+    return;
+  }
+  if (slot.file && existsSync(slot.file)) {
+    unlinkSync(slot.file);
   }
 }
 
@@ -108,14 +169,14 @@ export function isExpired(token: TokenSet): boolean {
   return Date.now() >= token.expires_at;
 }
 
-export function authStatus(): {
+export function authStatus(slot: TokenSlot = currentSlot()): {
   authenticated: boolean;
   expired: boolean;
   has_refresh_token: boolean;
   expires_at?: string;
   obtained_at?: string;
 } {
-  const token = loadToken();
+  const token = loadToken(slot);
   if (!token?.access_token) {
     return { authenticated: false, expired: false, has_refresh_token: false };
   }
@@ -131,16 +192,21 @@ export function authStatus(): {
   };
 }
 
-async function exchangeCode(code: string): Promise<TokenSet> {
+export async function exchangeCode(
+  tenant: TenantConfig,
+  code: string,
+  extra: { redirectUri?: string; codeVerifier?: string } = {},
+): Promise<TokenSet> {
   const body = new URLSearchParams({
     grant_type: "authorization_code",
     code,
-    redirect_uri: config.oauth.redirectUri,
-    client_id: config.oauth.clientId,
-    client_secret: config.oauth.clientSecret(),
+    redirect_uri: extra.redirectUri ?? tenant.oauth.redirectUri,
+    client_id: tenant.oauth.clientId,
+    client_secret: tenant.oauth.clientSecret(),
   });
+  if (extra.codeVerifier) body.set("code_verifier", extra.codeVerifier);
 
-  const res = await dspFetch(config.oauth.tokenUrl, {
+  const res = await dspFetch(tenant.oauth.tokenUrl, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body,
@@ -149,11 +215,11 @@ async function exchangeCode(code: string): Promise<TokenSet> {
 
   const text = await res.text();
   if (!res.ok) {
-    throw new Error(`Token exchange failed (${res.status}): ${text}`);
+    throw new Error(`Token exchange failed (${res.status}): ${text.slice(0, 500)}`);
   }
   const json = JSON.parse(text) as TokenSet;
   if (!json.access_token) {
-    throw new Error(`Token response missing access_token: ${text}`);
+    throw new Error("Token response missing access_token.");
   }
   return {
     ...json,
@@ -161,15 +227,15 @@ async function exchangeCode(code: string): Promise<TokenSet> {
   };
 }
 
-async function refreshAccessToken(refreshToken: string): Promise<TokenSet> {
+async function refreshAccessToken(tenant: TenantConfig, refreshToken: string): Promise<TokenSet> {
   const body = new URLSearchParams({
     grant_type: "refresh_token",
     refresh_token: refreshToken,
-    client_id: config.oauth.clientId,
-    client_secret: config.oauth.clientSecret(),
+    client_id: tenant.oauth.clientId,
+    client_secret: tenant.oauth.clientSecret(),
   });
 
-  const res = await dspFetch(config.oauth.tokenUrl, {
+  const res = await dspFetch(tenant.oauth.tokenUrl, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body,
@@ -178,7 +244,7 @@ async function refreshAccessToken(refreshToken: string): Promise<TokenSet> {
 
   const text = await res.text();
   if (!res.ok) {
-    throw new Error(`Refresh failed (${res.status}): ${text}`);
+    throw new Error(`Refresh failed (${res.status}): ${text.slice(0, 500)}`);
   }
   const json = JSON.parse(text) as TokenSet;
   return {
@@ -188,43 +254,60 @@ async function refreshAccessToken(refreshToken: string): Promise<TokenSet> {
   };
 }
 
-let refreshInFlight: Promise<string> | null = null;
+const refreshInFlight = new Map<string, Promise<string>>();
 
-export async function getValidAccessToken(): Promise<string> {
-  const token = loadToken();
+function notAuthenticated(slot: TokenSlot, reason: string): Error {
+  return new Error(`${reason} Call tool login_interactive${slot.tenant.id === DEFAULT_TENANT_ID ? "" : ` with tenant '${slot.tenant.id}'`} first (opens browser for Authorization Code).`);
+}
+
+/**
+ * Valid access token for the slot. `minValidityMs` refreshes early when the token would expire
+ * sooner (e.g. before handing it to a long-running CLI process).
+ */
+export async function getValidAccessToken(slot: TokenSlot = currentSlot(), minValidityMs = 0): Promise<string> {
+  const token = loadToken(slot);
   if (!token?.access_token) {
-    throw new Error(
-      "Not authenticated. Call tool login_interactive first (opens browser for Authorization Code).",
-    );
+    throw notAuthenticated(slot, "Not authenticated.");
   }
-  if (!isExpired(token)) {
+  const stillValid = !isExpired(token) &&
+    (!minValidityMs || !token.expires_at || token.expires_at - Date.now() > minValidityMs);
+  if (stillValid) {
     return token.access_token;
   }
   if (!token.refresh_token) {
-    clearToken();
-    throw new Error(
-      "Access token expired and no refresh_token. Call login_interactive again.",
-    );
+    if (!isExpired(token)) return token.access_token; // Cannot extend; still valid for now.
+    clearToken(slot);
+    throw notAuthenticated(slot, "Access token expired and no refresh_token.");
   }
-  // Single flight: parallel tool calls (e.g. get_space_runs_in_window) must not trigger concurrent refreshes,
-  // which rotate refresh tokens and can invalidate each other.
-  if (!refreshInFlight) {
+  // Single flight per slot: parallel tool calls (e.g. get_space_runs_in_window) must not trigger
+  // concurrent refreshes, which rotate refresh tokens and can invalidate each other.
+  let pending = refreshInFlight.get(slot.key);
+  if (!pending) {
     const { refresh_token: refreshToken, env_token_hash: envHash } = token;
-    refreshInFlight = (async () => {
-      const refreshed = { ...await refreshAccessToken(refreshToken), env_token_hash: envHash };
-      saveToken(refreshed);
+    pending = (async () => {
+      const refreshed = { ...await refreshAccessToken(slot.tenant, refreshToken), env_token_hash: envHash };
+      saveToken(refreshed, slot);
       return refreshed.access_token;
-    })().finally(() => { refreshInFlight = null; });
+    })().finally(() => { refreshInFlight.delete(slot.key); });
+    refreshInFlight.set(slot.key, pending);
   }
-  return refreshInFlight;
+  return pending;
 }
 
-function buildAuthorizeUrl(state: string): string {
-  const url = new URL(config.oauth.authorizeUrl);
+export function buildAuthorizeUrl(
+  tenant: TenantConfig,
+  state: string,
+  extra: { redirectUri?: string; codeChallenge?: string } = {},
+): string {
+  const url = new URL(tenant.oauth.authorizeUrl);
   url.searchParams.set("response_type", "code");
-  url.searchParams.set("client_id", config.oauth.clientId);
-  url.searchParams.set("redirect_uri", config.oauth.redirectUri);
+  url.searchParams.set("client_id", tenant.oauth.clientId);
+  url.searchParams.set("redirect_uri", extra.redirectUri ?? tenant.oauth.redirectUri);
   url.searchParams.set("state", state);
+  if (extra.codeChallenge) {
+    url.searchParams.set("code_challenge", extra.codeChallenge);
+    url.searchParams.set("code_challenge_method", "S256");
+  }
   // Do NOT set prompt=login: XSUAA rewrites the Location with a raw "|" in
   // client_id, which immediately yields HTTP 400. Use InPrivate instead.
   return url.toString();
@@ -317,21 +400,23 @@ export async function loginInteractive(options?: {
   openBrowser?: boolean;
   timeoutMs?: number;
 }): Promise<{ authorize_url: string; expires_at?: string }> {
-  config.oauth.clientSecret(); // fail fast if secret missing
+  const tenant = currentTenant();
+  const slot = currentSlot();
+  tenant.oauth.clientSecret(); // fail fast if secret missing
 
   const openBrowser = options?.openBrowser !== false;
   const timeoutMs = options?.timeoutMs ?? 5 * 60 * 1000;
-  const redirect = new URL(config.oauth.redirectUri);
+  const redirect = new URL(tenant.oauth.redirectUri);
   if (redirect.hostname !== "localhost" && redirect.hostname !== "127.0.0.1") {
     throw new Error(
-      `Redirect URI must be localhost for this smoke test: ${config.oauth.redirectUri}`,
+      `Redirect URI must be localhost for the local browser login: ${tenant.oauth.redirectUri}`,
     );
   }
   const port = Number(redirect.port || 80);
   const callbackPath = redirect.pathname || "/callback";
   const startPath = "/login-start";
   const state = randomBytes(16).toString("hex");
-  const authorizeUrl = buildAuthorizeUrl(state);
+  const authorizeUrl = buildAuthorizeUrl(tenant, state);
   const bounceUrl = `http://127.0.0.1:${port}${startPath}`;
 
   console.error("Authorize URL (for debug):", authorizeUrl);
@@ -383,7 +468,7 @@ export async function loginInteractive(options?: {
           fail(new Error("OAuth state mismatch"));
           return;
         }
-        const exchanged = await exchangeCode(code);
+        const exchanged = await exchangeCode(tenant, code);
         sendHtml(
           res,
           200,
@@ -419,7 +504,7 @@ export async function loginInteractive(options?: {
     });
   });
 
-  saveToken(token);
+  saveToken(token, slot);
   return {
     authorize_url: authorizeUrl,
     expires_at: token.expires_at

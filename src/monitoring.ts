@@ -1,6 +1,6 @@
 import { assertObjectName, assertOperation } from "./policy.js";
 import { checkedTaskLog, filterNamedList, redactSecrets } from "./read-safeguard.js";
-import { config } from "./config.js";
+import { currentCacheScope, currentPolicy, currentTenant } from "./context.js";
 import { dspFetch, mapLimit } from "./http.js";
 import { getValidAccessToken } from "./oauth.js";
 import { cacheKey, metadataCache } from "./cache.js";
@@ -31,7 +31,7 @@ function segment(kind: SegmentKind, value: string): string {
   return encodeURIComponent(value);
 }
 
-const tenantBase = () => config.datasphere.tenantUrl.replace(/\/$/, "");
+const tenantBase = () => currentTenant().tenantUrl.replace(/\/$/, "");
 
 type CallOptions = {
   accept?: string;
@@ -51,7 +51,7 @@ export class DspHttpError extends Error {
 }
 
 async function call(path: string, options: CallOptions = {}): Promise<{ url: string; data: unknown }> {
-  const base = options.base ?? config.datasphere.apiUrl;
+  const base = options.base ?? currentTenant().apiUrl;
   const url = `${base}${path}`;
   const accessToken = await getValidAccessToken();
   const headers: Record<string, string> = {
@@ -101,40 +101,40 @@ async function call(path: string, options: CallOptions = {}): Promise<{ url: str
 }
 
 export async function getTaskLogHistory(spaceId: string, objectId: string) {
-  assertOperation(config.policy, "read");
-  assertObjectName(config.policy, objectId, "read");
+  assertOperation(currentPolicy(), "read");
+  assertObjectName(currentPolicy(), objectId, "read");
   const { url, data } = await call(
     `/api/v1/datasphere/tasks/logs/${segment("space", spaceId)}/objects/${segment("object", objectId)}`,
   );
-  return { url, space_id: spaceId, object_id: objectId, logs: checkedTaskLog(config.policy, data) };
+  return { url, space_id: spaceId, object_id: objectId, logs: checkedTaskLog(currentPolicy(), data) };
 }
 
 export async function getTaskLog(spaceId: string, logId: string, detail: TaskLogDetailLevel = "details") {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   // The status-only format carries no objectId, so the owning object cannot be checked.
-  if (config.policy.readObjectPrefixes.length && detail === "status") {
+  if (currentPolicy().readObjectPrefixes.length && detail === "status") {
     throw new Error("Safeguard: with DSP_ALLOW_READ_OBJECT_PREFIXES use detail 'details' or 'extended' so the object can be checked.");
   }
   const { url, data } = await call(
     `/api/v1/datasphere/tasks/logs/${segment("space", spaceId)}/${segment("log", logId)}`,
     { accept: taskLogDetailLevels[detail] },
   );
-  if (config.policy.readObjectPrefixes.length && !(data && typeof data === "object" && "objectId" in data)) {
+  if (currentPolicy().readObjectPrefixes.length && !(data && typeof data === "object" && "objectId" in data)) {
     throw new Error("Safeguard: task log has no objectId and cannot be checked against DSP_ALLOW_READ_OBJECT_PREFIXES.");
   }
-  return { url, space_id: spaceId, log_id: logId, detail, log: checkedTaskLog(config.policy, data) };
+  return { url, space_id: spaceId, log_id: logId, detail, log: checkedTaskLog(currentPolicy(), data) };
 }
 
 /** Separate v2 endpoint advertised by tenant discovery; not the v1 extended Accept format. */
 export async function getTaskLogV2(spaceId: string, logId: string) {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   const path = `/dwaas-core/api/v2/tasks/logs/${segment("space", spaceId)}/${segment("log", logId)}`;
   const { url, data } = await call(path, { base: tenantBase(), accept: taskLogDetailLevels.extended });
   if (!data || typeof data !== "object" || Array.isArray(data)
     || !("objectId" in data) || typeof data.objectId !== "string") {
     throw new Error("Safeguard: v2 task log has no identifiable owning object.");
   }
-  assertObjectName(config.policy, data.objectId, "read");
+  assertObjectName(currentPolicy(), data.objectId, "read");
   if ("spaceId" in data && data.spaceId !== spaceId) {
     throw new Error("Safeguard: v2 task log Space does not match the requested Space.");
   }
@@ -144,19 +144,19 @@ export async function getTaskLogV2(spaceId: string, logId: string) {
   return {
     url, space_id: spaceId, log_id: logId, api_version: "v2",
     observed_at: new Date().toISOString(),
-    log: redactSecrets(checkedTaskLog(config.policy, data)),
+    log: redactSecrets(checkedTaskLog(currentPolicy(), data)),
     note: "Returns the v2 task log, not inferred UI Metrics. Missing record counts are not zero; runtime and flow counters are not loaded record counts.",
   };
 }
 
 export async function listReplicationFlows(spaceId: string) {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   // Tenant discovery advertises the design-time list on v1 (no hyphen).
   const { url, data } = await call(
     `/dwaas-core/api/v1/spaces/${segment("space", spaceId)}/replicationflows`,
     { base: tenantBase() },
   );
-  return { url, space_id: spaceId, replication_flows: filterNamedList(config.policy, data, "replication flow") };
+  return { url, space_id: spaceId, replication_flows: filterNamedList(currentPolicy(), data, "replication flow") };
 }
 
 /** SAP returns HTTP 500 (REPLICATIONFLOW_FETCH_STATUS_FAILED / "Cannot read properties of undefined (reading '0')") when a flow has no run yet. */
@@ -166,8 +166,8 @@ export function isNeverRunStatusError(error: unknown): boolean {
 }
 
 export async function getReplicationFlowStatus(spaceId: string, technicalName: string) {
-  assertOperation(config.policy, "read");
-  assertObjectName(config.policy, technicalName, "read");
+  assertOperation(currentPolicy(), "read");
+  assertObjectName(currentPolicy(), technicalName, "read");
   const url = `${tenantBase()}/dwaas-core/api/v1/spaces/${segment("space", spaceId)}/replication-flows/${segment("object", technicalName)}/status`;
   let data: unknown;
   try {
@@ -215,7 +215,7 @@ export async function getReplicationFlowRunDetails(spaceId: string, logId: strin
   if (!log || log.applicationId !== "REPLICATION_FLOWS" || typeof log.objectId !== "string") {
     throw new Error("This log ID does not identify a replication flow run.");
   }
-  assertObjectName(config.policy, log.objectId, "read");
+  assertObjectName(currentPolicy(), log.objectId, "read");
   const metrics = {
     availability: "unavailable" as const,
     reason: "The verified Tasks and Replication Flow status APIs do not expose Delta Records Count. The UI Metrics endpoint has not been verified. Missing is not zero; deltaloadCount is not a records count.",
@@ -238,14 +238,14 @@ export async function getReplicationFlowRunDetails(spaceId: string, logId: strin
 
 // Connections, certificates and SCIM are documented on the regular tenant URL (not the separate API host).
 export async function listConnections(spaceId: string) {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   const { url, data } = await call(`/api/v1/datasphere/spaces/${segment("space", spaceId)}/connections`, { base: tenantBase() });
-  return { url, space_id: spaceId, connections: redactSecrets(filterNamedList(config.policy, data, "connection")) };
+  return { url, space_id: spaceId, connections: redactSecrets(filterNamedList(currentPolicy(), data, "connection")) };
 }
 
 export async function getConnection(spaceId: string, connectionName: string) {
-  assertOperation(config.policy, "read");
-  assertObjectName(config.policy, connectionName, "read");
+  assertOperation(currentPolicy(), "read");
+  assertObjectName(currentPolicy(), connectionName, "read");
   const { url, data } = await call(
     `/api/v1/datasphere/spaces/${segment("space", spaceId)}/connections/${segment("object", connectionName)}`,
     { base: tenantBase() },
@@ -255,8 +255,8 @@ export async function getConnection(spaceId: string, connectionName: string) {
 
 /** Triggers a live connectivity check against the remote system; changes nothing in Datasphere. */
 export async function validateConnection(spaceId: string, connectionName: string) {
-  assertOperation(config.policy, "read");
-  assertObjectName(config.policy, connectionName, "read");
+  assertOperation(currentPolicy(), "read");
+  assertObjectName(currentPolicy(), connectionName, "read");
   const { url, data } = await call(
     `/api/v1/datasphere/spaces/${segment("space", spaceId)}/connections/${segment("object", connectionName)}/validation`,
     { base: tenantBase() },
@@ -267,7 +267,7 @@ export async function validateConnection(spaceId: string, connectionName: string
 // ── Certificates and users (tenant-wide, read-only) ─────────────────────────
 
 export async function listCertificates() {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   const { url, data } = await call("/api/v1/datasphere/configuration/security/certificates", { base: tenantBase() });
   return { url, certificates: data };
 }
@@ -279,7 +279,7 @@ export async function listUsers(options: {
   sortBy?: string;
   sortOrder?: "ascending" | "descending";
 } = {}) {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   const query = new URLSearchParams();
   if (options.filter) query.set("filter", options.filter);
   if (options.startIndex != null) query.set("startIndex", String(options.startIndex));
@@ -292,7 +292,7 @@ export async function listUsers(options: {
 }
 
 export async function getUser(userId: string) {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   const { url, data } = await call(`/api/v1/scim2/Users/${segment("user", userId)}`, { base: tenantBase() });
   return { url, user: redactSecrets(data) };
 }
@@ -301,8 +301,8 @@ export async function getUser(userId: string) {
 
 /** Control actions change runtime state: same gate as object create/update (DSP_ALLOW_WRITE + write Space + write prefixes). */
 function assertControl(spaceId: string, objectName: string): void {
-  assertOperation(config.policy, "write", spaceId);
-  assertObjectName(config.policy, objectName, "write");
+  assertOperation(currentPolicy(), "write", spaceId);
+  assertObjectName(currentPolicy(), objectName, "write");
 }
 
 const taskChainPath = (spaceId: string, action: "run" | "retry", chain: string) =>
@@ -345,15 +345,15 @@ export async function retryTaskChain(spaceId: string, chain: string) {
 }
 
 export async function cancelTaskChain(spaceId: string, logId: string) {
-  assertOperation(config.policy, "write", spaceId);
+  assertOperation(currentPolicy(), "write", spaceId);
   const logPath = `/api/v1/datasphere/tasks/logs/${segment("space", spaceId)}/${segment("log", logId)}`;
   // The cancel endpoint only takes a log ID; resolve the owning chain to apply write prefixes.
   let chain: unknown;
-  if (config.policy.writeObjectPrefixes.length) {
+  if (currentPolicy().writeObjectPrefixes.length) {
     const { data } = await call(logPath, { accept: taskLogDetailLevels.details });
     chain = (data as { objectId?: unknown } | null)?.objectId;
     if (typeof chain !== "string") throw new Error("Safeguard: cannot determine the task chain of this log ID for DSP_ALLOW_WRITE_OBJECT_PREFIXES.");
-    assertObjectName(config.policy, chain, "write");
+    assertObjectName(currentPolicy(), chain, "write");
   }
   const { url, data } = await call(`/api/v1/datasphere/tasks/chains/${segment("space", spaceId)}/cancel/${segment("log", logId)}`, {
     method: "POST", csrfFrom: logPath,
@@ -590,7 +590,7 @@ export async function getSpaceRunsInWindow(options: {
   maxRuns?: number;
   includeCsv?: boolean;
 }) {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   segment("space", options.spaceId);
   const window = resolveRunWindow(options);
   const detailMode = options.details ?? "problems";
@@ -729,12 +729,12 @@ function searchPattern(pattern: string): RegExp {
  * schema names, e.g. to find monitoring endpoints. Returns API metadata only, no object data.
  */
 export async function searchApiDiscovery(options: { pattern: string; schema?: string; maxResults?: number }) {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   const regex = searchPattern(options.pattern);
   const maxResults = Math.min(500, Math.max(1, options.maxResults ?? 100));
   // The discovery document is large and static per tenant release: cache it with the metadata TTL.
   const { value: { url, data } } = await metadataCache.getOrFetch(
-    cacheKey(["discovery", tenantBase()]),
+    cacheKey(currentCacheScope(), ["discovery", tenantBase()]),
     () => call("/dwaas-core/api/v1/discovery", { base: tenantBase() }),
   );
   const doc = (data ?? {}) as {
@@ -790,7 +790,7 @@ const CONSENT_UI_HINT = "Open SAP Datasphere > user profile (top right) > Settin
 
 /** GET /dwaas-core/api/v1/tasks/consent. Read-only; never gives or revokes consent. */
 export async function getTaskConsent(): Promise<ConsentInfo> {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   const { data } = await call("/dwaas-core/api/v1/tasks/consent", { base: tenantBase() });
   const d = (data && typeof data === "object" ? data : {}) as { status?: unknown; createdAt?: unknown; validTo?: unknown };
   const status = (["CONSENT_GIVEN", "NO_CONSENT", "CONSENT_EXPIRED"] as const).find((s) => s === d.status) ?? "UNKNOWN";
@@ -828,8 +828,8 @@ function logRows(value: unknown): LogLike[] {
  * of the Data Integration Monitor; this tool returns everything they do expose and says so.
  */
 export async function getReplicationFlowObjectMessages(spaceId: string, technicalName: string, options: { logId?: string; maxRuns?: number } = {}) {
-  assertOperation(config.policy, "read");
-  assertObjectName(config.policy, technicalName, "read");
+  assertOperation(currentPolicy(), "read");
+  assertObjectName(currentPolicy(), technicalName, "read");
   const maxRuns = Math.min(20, Math.max(1, options.maxRuns ?? 5));
   const status = await getReplicationFlowStatus(spaceId, technicalName).catch((e) => ({ error: errorMessage(e) }));
   const st = (status as { status?: unknown }).status;

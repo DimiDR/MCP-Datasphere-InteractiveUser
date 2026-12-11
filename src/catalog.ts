@@ -1,7 +1,7 @@
 import { filterAssets } from "./read-safeguard.js";
 import { XMLParser } from "fast-xml-parser";
 import { cacheKey, clearCache, getCacheStats, metadataCache } from "./cache.js";
-import { config } from "./config.js";
+import { currentCacheScope, currentPolicy, currentTenant } from "./context.js";
 import { assertOperation, assertObjectName, readPrefixFilter } from "./policy.js";
 import { dspFetch } from "./http.js";
 import { authStatus, getValidAccessToken, loadToken } from "./oauth.js";
@@ -26,7 +26,7 @@ function buildUrl(
   path: string,
   params?: Record<string, string | number | boolean | undefined>,
 ): string {
-  const base = config.datasphere.tenantUrl.replace(/\/$/, "");
+  const base = currentTenant().tenantUrl.replace(/\/$/, "");
   const url = new URL(path.startsWith("http") ? path : `${base}${path}`);
   if (params) {
     for (const [k, v] of Object.entries(params)) {
@@ -42,7 +42,7 @@ export async function dspGetJson(
   path: string,
   params?: Record<string, string | number | boolean | undefined>,
 ): Promise<DspJson> {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   const url = buildUrl(path, params);
   const res = await dspFetch(url, { headers: await authHeaders("application/json") });
   const text = await res.text();
@@ -62,7 +62,7 @@ export async function dspGetText(
   path: string,
   accept = "application/xml",
 ): Promise<{ status: number; text: string; url: string }> {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   const url = buildUrl(path);
   const res = await dspFetch(url, { headers: await authHeaders(accept) });
   const text = await res.text();
@@ -230,8 +230,8 @@ export function parseAnalyticalMetadata(xml: string): {
 }
 
 export async function listSpaces(includeDetails = false): Promise<unknown> {
-  assertOperation(config.policy, "read");
-  const key = cacheKey(["catalog", "spaces", includeDetails ? "full" : "summary"]);
+  assertOperation(currentPolicy(), "read");
+  const key = cacheKey(currentCacheScope(), ["catalog", "spaces", includeDetails ? "full" : "summary"]);
   const { value: data } = await metadataCache.getOrFetch(key, () =>
     dspGetJson("/api/v1/datasphere/consumption/catalog/spaces"),
   );
@@ -273,17 +273,17 @@ export async function getSpaceAssets(
     {
       $top: options?.top ?? 50,
       $skip: options?.skip ?? 0,
-      $filter: readPrefixFilter(config.policy, "assetId", options?.filter),
+      $filter: readPrefixFilter(currentPolicy(), "assetId", options?.filter),
       $orderby: options?.orderby,
-      $select: config.policy.readObjectPrefixes.length && options?.select ? `${options.select},assetId` : options?.select,
+      $select: currentPolicy().readObjectPrefixes.length && options?.select ? `${options.select},assetId` : options?.select,
       $count: options?.count || undefined,
     },
   );
-  const assets = filterAssets(config.policy, data.value);
+  const assets = filterAssets(currentPolicy(), data.value);
   return {
     space_id: spaceId,
     value: assets,
-    count: config.policy.readObjectPrefixes.length ? assets.length : data["@odata.count"] ?? assets.length,
+    count: currentPolicy().readObjectPrefixes.length ? assets.length : data["@odata.count"] ?? assets.length,
     returned: assets.length,
   };
 }
@@ -299,21 +299,21 @@ export async function listCatalogAssets(options?: {
   const data = await dspGetJson("/api/v1/datasphere/consumption/catalog/assets", {
     $top: options?.top ?? 50,
     $skip: options?.skip ?? 0,
-    $filter: readPrefixFilter(config.policy, "assetId", options?.filter),
+    $filter: readPrefixFilter(currentPolicy(), "assetId", options?.filter),
     $orderby: options?.orderby,
-    $select: config.policy.readObjectPrefixes.length && options?.select ? `${options.select},assetId` : options?.select,
+    $select: currentPolicy().readObjectPrefixes.length && options?.select ? `${options.select},assetId` : options?.select,
     $count: options?.count || undefined,
   });
-  const assets = filterAssets(config.policy, data.value);
+  const assets = filterAssets(currentPolicy(), data.value);
   return {
     value: assets,
-    count: config.policy.readObjectPrefixes.length ? assets.length : data["@odata.count"] ?? assets.length,
+    count: currentPolicy().readObjectPrefixes.length ? assets.length : data["@odata.count"] ?? assets.length,
     returned: assets.length,
   };
 }
 
 export async function getAssetDetails(spaceId: string, assetId: string): Promise<DspJson> {
-  assertObjectName(config.policy, assetId, "read");
+  assertObjectName(currentPolicy(), assetId, "read");
   return dspGetJson(
     `/api/v1/datasphere/consumption/catalog/spaces('${encodeURIComponent(spaceId)}')/assets('${encodeURIComponent(assetId)}')`,
   );
@@ -321,12 +321,12 @@ export async function getAssetDetails(spaceId: string, assetId: string): Promise
 
 /** Client-side catalog search (consumption search endpoint is often 404). */
 export async function searchCatalog(query: string, top = 50): Promise<DspJson> {
-  assertOperation(config.policy, "read");
-  const key = cacheKey(["catalog", "assets", "all"]);
+  assertOperation(currentPolicy(), "read");
+  const key = cacheKey(currentCacheScope(), ["catalog", "assets", "all"]);
   const { value: data, cache_hit } = await metadataCache.getOrFetch(key, () =>
     dspGetJson("/api/v1/datasphere/consumption/catalog/assets", { $top: 500, $skip: 0 }),
   );
-  const assets = filterAssets(config.policy, data.value);
+  const assets = filterAssets(currentPolicy(), data.value);
   const terms = query
     .replace(/^SCOPE:\S+\s*/i, "")
     .toLowerCase()
@@ -354,9 +354,9 @@ export async function getAnalyticalMetadata(
   spaceId: string,
   assetId: string,
 ): Promise<ParsedAnalyticalMetadata> {
-  assertOperation(config.policy, "read");
-  assertObjectName(config.policy, assetId, "read");
-  const key = cacheKey(["analytical", "metadata", spaceId, assetId]);
+  assertOperation(currentPolicy(), "read");
+  assertObjectName(currentPolicy(), assetId, "read");
+  const key = cacheKey(currentCacheScope(), ["analytical", "metadata", spaceId, assetId]);
   const { value } = await metadataCache.getOrFetch(key, async () => {
     const servicePath = `/api/v1/datasphere/consumption/analytical/${encodeURIComponent(spaceId)}/${encodeURIComponent(assetId)}`;
     const meta = await dspGetText(`${servicePath}/$metadata`);
@@ -366,9 +366,9 @@ export async function getAnalyticalMetadata(
 }
 
 async function fetchAnalyticalService(spaceId: string, assetId: string): Promise<DspJson> {
-  assertOperation(config.policy, "read");
-  assertObjectName(config.policy, assetId, "read");
-  const key = cacheKey(["analytical", "service", spaceId, assetId]);
+  assertOperation(currentPolicy(), "read");
+  assertObjectName(currentPolicy(), assetId, "read");
+  const key = cacheKey(currentCacheScope(), ["analytical", "service", spaceId, assetId]);
   const servicePath = `/api/v1/datasphere/consumption/analytical/${encodeURIComponent(spaceId)}/${encodeURIComponent(assetId)}`;
   const { value } = await metadataCache.getOrFetch(key, () => dspGetJson(`${servicePath}/`));
   return value;
@@ -420,7 +420,7 @@ export async function testConnection(): Promise<DspJson> {
     return {
       connected: true,
       oauth: authStatus(),
-      tenant_url: config.datasphere.tenantUrl,
+      tenant_url: currentTenant().tenantUrl,
       catalog_spaces_reachable: true,
       sample_space_count: Array.isArray(spaces.value) ? spaces.value.length : 0,
     };
@@ -428,7 +428,7 @@ export async function testConnection(): Promise<DspJson> {
     return {
       connected: false,
       oauth: authStatus(),
-      tenant_url: config.datasphere.tenantUrl,
+      tenant_url: currentTenant().tenantUrl,
       error: e instanceof Error ? e.message : String(e),
     };
   }

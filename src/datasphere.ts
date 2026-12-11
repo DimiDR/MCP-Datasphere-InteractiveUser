@@ -1,5 +1,6 @@
 import { assertOperation, assertObjectName } from "./policy.js";
-import { analyticalDataUrl, config } from "./config.js";
+import { currentCacheScope, currentPolicy, currentTenant } from "./context.js";
+import { analyticalDataUrlFor } from "./tenants.js";
 import {
   fetchAnalyticalService,
   getAnalyticalMetadata,
@@ -113,7 +114,7 @@ function enrichODataError(status: number, url: string, rawText: string): string 
 }
 
 async function runODataQuery(url: URL): Promise<QueryResult> {
-  const key = cacheKey(["query", url.toString()]);
+  const key = cacheKey(currentCacheScope(), ["query", url.toString()]);
   const { value, cache_hit } = await queryCache.getOrFetch(key, async () => {
     const accessToken = await getValidAccessToken();
     const res = await dspFetch(url.toString(), {
@@ -201,13 +202,13 @@ async function buildAutoSelect(spaceId: string, assetId: string): Promise<string
 }
 
 export async function queryAnalyticalModel(options?: QueryOptions): Promise<QueryResult> {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   const { spaceId, assetId } = requireSpaceAsset(
     options?.spaceId,
     options?.assetId,
-    config.datasphere,
+    currentTenant(),
   );
-  assertObjectName(config.policy, assetId, "read");
+  assertObjectName(currentPolicy(), assetId, "read");
   const entitySet = await resolveAnalyticalEntitySet(spaceId, assetId, {
     entitySet: options?.entitySet,
     parameters: options?.parameters,
@@ -221,7 +222,7 @@ export async function queryAnalyticalModel(options?: QueryOptions): Promise<Quer
     selectToUse = await buildAutoSelect(spaceId, assetId);
   }
 
-  const base = analyticalDataUrl(spaceId, assetId);
+  const base = analyticalDataUrlFor(currentTenant(), spaceId, assetId);
   const url = new URL(`${base}/${entitySet}`);
   if (!url.href.startsWith(`${base}/`)) throw new Error("Safeguard: entity_set must stay inside the selected asset.");
   url.searchParams.set("$top", String(top));
@@ -242,13 +243,13 @@ export async function getAnalyticalFields(options?: {
   spaceId?: string;
   assetId?: string;
 }): Promise<DspJson> {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   const { spaceId, assetId } = requireSpaceAsset(
     options?.spaceId,
     options?.assetId,
-    config.datasphere,
+    currentTenant(),
   );
-  assertObjectName(config.policy, assetId, "read");
+  assertObjectName(currentPolicy(), assetId, "read");
   const meta = await getAnalyticalMetadata(spaceId, assetId);
   const mainType = meta.entity_types.find((et) => !/Parameters$/i.test(et.name));
   const paramType = meta.entity_types.find((et) => /Parameters$/i.test(et.name));
@@ -281,13 +282,13 @@ export async function getAnalyticalServiceDocument(options?: {
   spaceId?: string;
   assetId?: string;
 }): Promise<unknown> {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   const { spaceId, assetId } = requireSpaceAsset(
     options?.spaceId,
     options?.assetId,
-    config.datasphere,
+    currentTenant(),
   );
-  assertObjectName(config.policy, assetId, "read");
+  assertObjectName(currentPolicy(), assetId, "read");
   return fetchAnalyticalService(spaceId, assetId);
 }
 
@@ -296,19 +297,19 @@ export async function listRelationalEntities(options?: {
   assetId?: string;
   top?: number;
 }): Promise<DspJson> {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   const { spaceId, assetId } = requireSpaceAsset(
     options?.spaceId,
     options?.assetId,
-    config.datasphere,
+    currentTenant(),
   );
-  assertObjectName(config.policy, assetId, "read");
+  assertObjectName(currentPolicy(), assetId, "read");
   const path = `/api/v1/datasphere/consumption/relational/${encodeURIComponent(spaceId)}/${encodeURIComponent(assetId)}/`;
-  const key = cacheKey(["relational", "service", spaceId, assetId]);
+  const key = cacheKey(currentCacheScope(), ["relational", "service", spaceId, assetId]);
   const doc = (
     await metadataCache.getOrFetch(key, async () => {
       const accessToken = await getValidAccessToken();
-      const url = `${config.datasphere.tenantUrl.replace(/\/$/, "")}${path}`;
+      const url = `${currentTenant().tenantUrl.replace(/\/$/, "")}${path}`;
       const res = await dspFetch(url, {
         headers: {
           Authorization: `Bearer ${accessToken}`,
@@ -346,14 +347,14 @@ export async function queryRelationalEntity(options: {
   skip?: number;
   count?: boolean;
 }): Promise<QueryResult> {
-  assertOperation(config.policy, "read");
+  assertOperation(currentPolicy(), "read");
   const { spaceId, assetId } = requireSpaceAsset(
     options.spaceId,
     options.assetId,
-    config.datasphere,
+    currentTenant(),
   );
-  assertObjectName(config.policy, assetId, "read");
-  const base = `${config.datasphere.tenantUrl.replace(/\/$/, "")}/api/v1/datasphere/consumption/relational/${encodeURIComponent(spaceId)}/${encodeURIComponent(assetId)}/${encodeURIComponent(options.entityName)}`;
+  assertObjectName(currentPolicy(), assetId, "read");
+  const base = `${currentTenant().tenantUrl.replace(/\/$/, "")}/api/v1/datasphere/consumption/relational/${encodeURIComponent(spaceId)}/${encodeURIComponent(assetId)}/${encodeURIComponent(options.entityName)}`;
   const url = new URL(base);
   const serviceRoot = base.slice(0, base.lastIndexOf("/") + 1);
   if (!url.href.startsWith(serviceRoot)) throw new Error("Safeguard: entity_name must stay inside the selected asset.");
@@ -376,9 +377,9 @@ export async function countRelationalEntity(options: {
   filter?: string;
   timeoutSeconds?: number;
 }) {
-  assertOperation(config.policy, "read");
-  const { spaceId, assetId } = requireSpaceAsset(options.spaceId, options.assetId, config.datasphere);
-  assertObjectName(config.policy, assetId, "read");
+  assertOperation(currentPolicy(), "read");
+  const { spaceId, assetId } = requireSpaceAsset(options.spaceId, options.assetId, currentTenant());
+  assertObjectName(currentPolicy(), assetId, "read");
   if (!/^[A-Za-z_][A-Za-z0-9_.]*$/.test(options.entityName)) {
     throw new Error("Safeguard: invalid entity_name; use an entity set from list_relational_entities.");
   }
@@ -386,7 +387,7 @@ export async function countRelationalEntity(options: {
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > 600) {
     throw new Error("timeout_seconds must be an integer between 1 and 600.");
   }
-  const url = new URL(`${config.datasphere.tenantUrl.replace(/\/$/, "")}/api/v1/datasphere/consumption/relational/${encodeURIComponent(spaceId)}/${encodeURIComponent(assetId)}/${encodeURIComponent(options.entityName)}`);
+  const url = new URL(`${currentTenant().tenantUrl.replace(/\/$/, "")}/api/v1/datasphere/consumption/relational/${encodeURIComponent(spaceId)}/${encodeURIComponent(assetId)}/${encodeURIComponent(options.entityName)}`);
   url.searchParams.set("$top", "0");
   url.searchParams.set("$count", "true");
   if (options.filter) url.searchParams.set("$filter", options.filter);
@@ -426,16 +427,16 @@ export async function warmCache(options?: {
   spaceId?: string;
   assetIds?: string[];
 }): Promise<DspJson> {
-  assertOperation(config.policy, "read");
-  const spaceId = options?.spaceId?.trim() || config.datasphere.spaceId;
+  assertOperation(currentPolicy(), "read");
+  const spaceId = options?.spaceId?.trim() || currentTenant().spaceId;
   if (!spaceId) {
     throw new Error("Provide space_id or set DSP_SPACE_ID in .env.");
   }
   const assetIds =
     options?.assetIds?.length
       ? options.assetIds
-      : config.datasphere.assetId
-        ? [config.datasphere.assetId]
+      : currentTenant().assetId
+        ? [currentTenant().assetId]
         : [];
 
   const warmed: string[] = [];

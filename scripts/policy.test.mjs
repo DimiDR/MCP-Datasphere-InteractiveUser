@@ -162,7 +162,7 @@ test("read disabled blocks every consumption entry including cached results and 
   const data = await import("../dist/datasphere.js");
   const cli = await import("../dist/cli.js");
   const { metadataCache, cacheKey } = await import("../dist/cache.js");
-  await metadataCache.getOrFetch(cacheKey(["analytical", "metadata", "DEV", "A"]), async () => ({ secret: "cached" }));
+  await metadataCache.getOrFetch(cacheKey({ tenantId: "default", principalHash: "local" }, ["analytical", "metadata", "DEV", "A"]), async () => ({ secret: "cached" }));
   const calls = [
     () => catalog.listSpaces(), () => catalog.getSpaceInfo("DEV"),
     () => catalog.getSpaceAssets("DEV"), () => catalog.listCatalogAssets(),

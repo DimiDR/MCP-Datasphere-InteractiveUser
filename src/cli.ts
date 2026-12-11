@@ -10,8 +10,9 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { config } from "./config.js";
+import { currentCacheScope, currentPolicy, currentTenant } from "./context.js";
 import { authorizeCli } from "./policy.js";
-import { cliCache, clearCache } from "./cache.js";
+import { cacheKey, cliCache, clearCache } from "./cache.js";
 import { Semaphore } from "./http.js";
 import { checkedConnectionPayload, checkedObjectPayload, snapshotArgs } from "./object-safeguard.js";
 import { checkedCliReadOutput } from "./read-safeguard.js";
@@ -178,6 +179,7 @@ function tryResolveTerminalFromCmd(cmdPath: string): string | null {
 }
 
 async function writeSecretsFile(): Promise<{ path: string; cleanup: () => void }> {
+  const tenant = currentTenant();
   await getValidAccessToken();
   const token = loadToken();
   if (!token?.access_token) {
@@ -189,12 +191,12 @@ async function writeSecretsFile(): Promise<{ path: string; cleanup: () => void }
   const dir = mkdtempSync(join(tmpdir(), "dsp-mcp-cli-"));
   const path = join(dir, "secrets.json");
   const secrets: Record<string, string> = {
-    tenantUrl: config.datasphere.tenantUrl,
+    tenantUrl: tenant.tenantUrl,
     access_token: token.access_token,
-    client_id: config.oauth.clientId,
-    client_secret: config.oauth.clientSecret(),
-    authorization_url: config.oauth.authorizeUrl,
-    token_url: config.oauth.tokenUrl,
+    client_id: tenant.oauth.clientId,
+    client_secret: tenant.oauth.clientSecret(),
+    authorization_url: tenant.oauth.authorizeUrl,
+    token_url: tenant.oauth.tokenUrl,
   };
   if (token.refresh_token) secrets.refresh_token = token.refresh_token;
 
@@ -238,12 +240,13 @@ function spawnCliNow(
   stderr: string;
   timedOut: boolean;
 }> {
-  if (config.cli.home) prepareIsolatedCliHome(config.cli.home);
+  const tenant = currentTenant();
+  if (tenant.cliHome) prepareIsolatedCliHome(tenant.cliHome);
   const fullArgs = [
     ...entry.argsPrefix,
     ...cliArgs,
     "--host",
-    config.datasphere.tenantUrl,
+    tenant.tenantUrl,
     "--secrets-file",
     options.secretsPath,
     ...(cliArgs[0] === "objects" && cliArgs[2] === "delete" && !cliArgs.includes("--force") ? ["--force"] : []),
@@ -254,7 +257,7 @@ function spawnCliNow(
       cwd: options.cwd,
       shell: false,
       windowsHide: true,
-      env: cliEnv(),
+      env: cliEnv(tenant.cliHome),
     });
 
     let stdout = "";
@@ -296,12 +299,12 @@ function spawnCliNow(
 }
 
 /** Child env: no interactive prompts; with an isolated home, the CLI cache lives there. */
-function cliEnv(): NodeJS.ProcessEnv {
+function cliEnv(home: string | null): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, CI: process.env.CI || "1" };
-  if (config.cli.home) {
+  if (home) {
     // os.homedir() reads USERPROFILE on Windows and HOME elsewhere.
-    env.USERPROFILE = config.cli.home;
-    env.HOME = config.cli.home;
+    env.USERPROFILE = home;
+    env.HOME = home;
     delete env.CLI_LEGACY_CACHE_LOCATION;
   }
   return env;
@@ -357,8 +360,8 @@ function packResult(
       if (Array.isArray(rows)) listPage = { raw_count: rows.length };
     } catch { /* Non-JSON output is handled by the caller/read safeguard. */ }
   }
-  if (config.policy.readObjectPrefixes.length && args[0] === "objects" && ["list", "read"].includes(args[2])) {
-    raw = { ...raw, stdout: raw.exitCode === 0 && !raw.timedOut ? checkedCliReadOutput(config.policy, args, raw.stdout) : "", stderr: raw.exitCode === 0 && !raw.timedOut ? "" : "CLI read failed; backend output hidden by read safeguard." };
+  if (currentPolicy().readObjectPrefixes.length && args[0] === "objects" && ["list", "read"].includes(args[2])) {
+    raw = { ...raw, stdout: raw.exitCode === 0 && !raw.timedOut ? checkedCliReadOutput(currentPolicy(), args, raw.stdout) : "", stderr: raw.exitCode === 0 && !raw.timedOut ? "" : "CLI read failed; backend output hidden by read safeguard." };
   }
   const hints = raw.exitCode !== 0 || raw.timedOut ? cliFailureHints(raw.stdout, raw.stderr) : [];
   if (hints.length) extra = { ...extra, warnings: [...(extra?.warnings ?? []), ...hints] };
@@ -454,11 +457,12 @@ function graphicalViewUiModelWarnings(
 
 export async function datasphereCliStatus(): Promise<CliStatus> {
   const notes: string[] = [];
-  const cache = config.cli.home
-    ? inspectCliCache(config.datasphere.tenantUrl, config.cli.home, false)
-    : inspectCliCache(config.datasphere.tenantUrl);
-  if (config.cli.home) {
-    notes.push(`CLI runs with an MCP-owned cache home (${config.cli.home}); a global 'datasphere login' in the user profile is ignored. Set DSP_CLI_HOME=global to use the global cache.`);
+  const tenant = currentTenant();
+  const cache = tenant.cliHome
+    ? inspectCliCache(tenant.tenantUrl, tenant.cliHome, false)
+    : inspectCliCache(tenant.tenantUrl);
+  if (tenant.cliHome) {
+    notes.push(`CLI runs with an MCP-owned cache home (${tenant.cliHome}); a global 'datasphere login' in the user profile is ignored. Set DSP_CLI_HOME=global to use the global cache.`);
   } else {
     notes.push("DSP_CLI_HOME=global: the CLI prefers ~/.@sap/datasphere-cli/.cache/secrets.json over the MCP token. A stale global login there causes 401 on every CLI call.");
   }
@@ -529,7 +533,7 @@ export async function datasphereCliStatus(): Promise<CliStatus> {
     cli_path: entry?.displayPath ?? null,
     cli_entry: entry ? `${entry.command} ${entry.argsPrefix.join(" ")}` : null,
     version,
-    host: config.datasphere.tenantUrl,
+    host: currentTenant().tenantUrl,
     mcp_authenticated: auth.authenticated,
     mcp_token_expired: auth.expired,
     notes,
@@ -544,7 +548,7 @@ export async function datasphereCliRun(options: {
   /** Bypass the read cache (used by safety preflights that must see the current definition). */
   noCache?: boolean;
 }): Promise<CliRunResult> {
-  const sanitized = authorizeCli(config.policy, options.args);
+  const sanitized = authorizeCli(currentPolicy(), options.args);
 
   const cwd = options.workingDirectory
     ? resolve(options.workingDirectory)
@@ -552,7 +556,7 @@ export async function datasphereCliRun(options: {
   if (!existsSync(cwd)) {
     throw new Error(`working_directory does not exist: ${cwd}`);
   }
-  const payload = checkedObjectPayload(config.policy, sanitized, cwd) ?? checkedConnectionPayload(config.policy, sanitized, cwd);
+  const payload = checkedObjectPayload(currentPolicy(), sanitized, cwd) ?? checkedConnectionPayload(currentPolicy(), sanitized, cwd);
   const entry = resolveDatasphereEntry();
   if (!entry) {
     throw new Error("datasphere CLI not found. Install @sap/datasphere-cli globally or set DSP_CLI_PATH.");
@@ -569,7 +573,7 @@ export async function datasphereCliRun(options: {
   if (isRead && !options.noCache) {
     // Read results are cached briefly (DSP_CLI_CACHE_TTL_MS); any create/update/delete clears the cache.
     const { value, cache_hit } = await cliCache.getOrFetch(
-      `cli:${JSON.stringify(sanitized)}`,
+      cacheKey(currentCacheScope(), ["cli", JSON.stringify(sanitized)]),
       () => executeCli(sanitized, cwd, payload, entry, timeoutMs),
       (r) => r.ok && !r.truncated && r.stdout.length <= MAX_CACHED_OUTPUT_CHARS,
     );

@@ -61,7 +61,7 @@ test("consumption names are checked before auth and cache; search filters cached
   const catalog = await import("../dist/catalog.js");
   const data = await import("../dist/datasphere.js");
   const { metadataCache, cacheKey } = await import("../dist/cache.js");
-  await metadataCache.getOrFetch(cacheKey(["analytical", "metadata", "DEV", "ABZ_DENIED"]), async () => ({ secret: true }));
+  await metadataCache.getOrFetch(cacheKey({ tenantId: "default", principalHash: "local" }, ["analytical", "metadata", "DEV", "ABZ_DENIED"]), async () => ({ secret: true }));
   const forbidden = [
     () => catalog.getAssetDetails("DEV", "ABZ_DENIED"),
     () => catalog.getAnalyticalMetadata("DEV", "ABZ_DENIED"),
@@ -74,9 +74,9 @@ test("consumption names are checked before auth and cache; search filters cached
     () => data.queryRelationalEntity({ assetId: "SOURCE_A", entityName: ".." }),
   ];
   for (const call of forbidden) await assert.rejects(call, /Safeguard:/);
-  await metadataCache.getOrFetch(cacheKey(["analytical", "service", "DEV", "SOURCE_A"]), async () => ({ value: [] }));
+  await metadataCache.getOrFetch(cacheKey({ tenantId: "default", principalHash: "local" }, ["analytical", "service", "DEV", "SOURCE_A"]), async () => ({ value: [] }));
   assert.deepEqual(await data.getAnalyticalServiceDocument({ assetId: "SOURCE_A" }), { value: [] });
-  await metadataCache.getOrFetch(cacheKey(["catalog", "assets", "all"]), async () => ({ value: [{ assetId: "SOURCE_A" }, { assetId: "ABZ_DENIED" }] }));
+  await metadataCache.getOrFetch(cacheKey({ tenantId: "default", principalHash: "local" }, ["catalog", "assets", "all"]), async () => ({ value: [{ assetId: "SOURCE_A" }, { assetId: "ABZ_DENIED" }] }));
   const result = await catalog.searchCatalog("");
   assert.equal(result.count, 1);
   assert.deepEqual(result.value, [{ assetId: "SOURCE_A" }]);
