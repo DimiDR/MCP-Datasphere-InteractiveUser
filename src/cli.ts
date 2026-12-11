@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
@@ -12,13 +12,13 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { basename, isAbsolute, join, posix, relative, resolve, win32 } from "node:path";
 import { config } from "./config.js";
 import { currentCacheScope, currentContext, currentPolicy, currentTenant, principalHash } from "./context.js";
-import type { TenantConfig } from "./tenants.js";
+import { listTenants, type TenantConfig } from "./tenants.js";
 import { authorizeCli } from "./policy.js";
-import { cacheKey, cliCache, clearCache } from "./cache.js";
+import { cacheKey, cliCache, clearCache, clearTenantCache } from "./cache.js";
 import { Semaphore } from "./http.js";
 import { checkedConnectionPayload, checkedObjectPayload, snapshotArgs } from "./object-safeguard.js";
 import { checkedCliReadOutput } from "./read-safeguard.js";
@@ -207,10 +207,22 @@ export type CliStatus = {
   cache: ReturnType<typeof inspectCliCache>;
 };
 
-function redact(text: string): string {
+const SECRET_KEYS = "access_token|refresh_token|id_token|client_secret|password";
+const QUOTED_KEY_QUOTED_VALUE = new RegExp(`(["'])(${SECRET_KEYS})\\1(\\s*[:=]\\s*)(["'])(?:\\\\.|(?!\\4)[^\\\\])*\\4`, "gi");
+const QUOTED_KEY_BARE_VALUE = new RegExp(`(["'])(${SECRET_KEYS})\\1(\\s*[:=]\\s*)(?!["'\\[])[^\\s,;}\\]]+`, "gi");
+const BARE_KEY = new RegExp(`\\b(${SECRET_KEYS})(\\s*[:=]\\s*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^\\s"',;&}\\]]+)`, "gi");
+
+/**
+ * Remove credentials from CLI output before it reaches the client: JWTs, bearer/basic credentials and the
+ * values of well-known secret keys in key=value, key: value and JSON ("key":"value") notation.
+ */
+export function redact(text: string): string {
   return text
-    .replace(/eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[REDACTED_JWT]")
-    .replace(/(access_token|refresh_token|client_secret)\s*[:=]\s*["']?[^"'\\s]+/gi, "$1=[REDACTED]");
+    .replace(/eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, "[REDACTED_JWT]")
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [REDACTED]")
+    .replace(QUOTED_KEY_QUOTED_VALUE, "$1$2$1$3$4[REDACTED]$4")
+    .replace(QUOTED_KEY_BARE_VALUE, "$1$2$1$3[REDACTED]")
+    .replace(BARE_KEY, "$1$2[REDACTED]");
 }
 
 function truncate(text: string): { text: string; truncated: boolean } {
@@ -223,94 +235,145 @@ function truncate(text: string): { text: string; truncated: boolean } {
   };
 }
 
-function resolveDatasphereEntry(preferred?: string): {
-  command: string;
-  argsPrefix: string[];
-  displayPath: string;
-} | null {
-  const candidates: string[] = [];
-  if (preferred?.trim()) candidates.push(preferred.trim());
-  if (config.cli.path) candidates.push(config.cli.path);
-  candidates.push(
-    join(
-      process.env.APPDATA || "",
-      "npm",
-      "node_modules",
-      "@sap",
-      "datasphere-cli",
-      "terminal.js",
-    ),
-    join(
-      process.env.APPDATA || "",
-      "npm",
-      "datasphere.cmd",
-    ),
-  );
+export type CliEntry = { command: string; argsPrefix: string[]; displayPath: string };
 
-  for (const candidate of candidates) {
-    if (!candidate || !existsSync(candidate)) continue;
+/** File system / environment access used by the CLI resolution (injectable for tests). */
+export type ResolveDeps = {
+  platform: NodeJS.Platform;
+  env: NodeJS.ProcessEnv;
+  homedir: string;
+  execPath: string;
+  exists: (path: string) => boolean;
+  isFile: (path: string) => boolean;
+  realpath: (path: string) => string;
+  readHead: (path: string) => string;
+  /** `npm root -g`, or null when npm is unavailable. Called only if nothing else matched. */
+  npmRootGlobal: () => string | null;
+};
 
-    if (candidate.endsWith(".js") || candidate.endsWith(".mjs")) {
-      return {
-        command: process.execPath,
-        argsPrefix: [candidate],
-        displayPath: candidate,
-      };
+let npmRootCache: { value: string | null } | undefined;
+
+function defaultNpmRootGlobal(): string | null {
+  if (npmRootCache) return npmRootCache.value;
+  let value: string | null = null;
+  try {
+    // Constant command; on Windows npm is a .cmd shim, which Node only spawns through a shell.
+    const win = process.platform === "win32";
+    const out = spawnSync(win ? "npm.cmd" : "npm", ["root", "-g"], {
+      encoding: "utf8", timeout: 10_000, windowsHide: true, shell: win,
+    });
+    const line = out.status === 0 ? out.stdout.trim().split(/\r?\n/).pop()?.trim() : "";
+    value = line || null;
+  } catch { value = null; }
+  npmRootCache = { value };
+  return value;
+}
+
+export const defaultResolveDeps = (): ResolveDeps => ({
+  platform: process.platform,
+  env: process.env,
+  homedir: homedir(),
+  execPath: process.execPath,
+  exists: existsSync,
+  isFile: (p) => { try { return statSync(p).isFile(); } catch { return false; } },
+  realpath: (p) => realpathSync(p),
+  readHead: (p) => readFileSync(p, "utf8").slice(0, 4096),
+  npmRootGlobal: defaultNpmRootGlobal,
+});
+
+const CLI_PACKAGE = ["@sap", "datasphere-cli", "terminal.js"] as const;
+
+/**
+ * Locate the official datasphere CLI. Order: explicit path (argument, DSP_CLI_PATH), the Windows npm prefix
+ * (%APPDATA%\npm), `datasphere` on PATH (symlinks resolved to the JS entry), then global npm roots
+ * ($NPM_CONFIG_PREFIX, `npm root -g`, /usr/local/lib/node_modules, /usr/lib/node_modules,
+ * /opt/homebrew/lib/node_modules, ~/.npm-global/lib/node_modules). The CLI is always started without a shell.
+ */
+export function resolveDatasphereEntryWith(deps: ResolveDeps, preferred?: string, configuredPath?: string): CliEntry | null {
+  const win = deps.platform === "win32";
+  const path = win ? win32 : posix;
+  const nodeEntry = (file: string): CliEntry => ({ command: deps.execPath, argsPrefix: [file], displayPath: file });
+
+  const tryCandidate = (candidate: string): CliEntry | null => {
+    if (!candidate || !deps.exists(candidate)) return null;
+    const lower = candidate.toLowerCase();
+    if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) return nodeEntry(candidate);
+    if (lower.endsWith(".cmd") || lower.endsWith(".bat")) {
+      // Resolve the npm shim to terminal.js (no shell:true).
+      const fromCmd = tryResolveTerminalFromCmd(candidate, deps);
+      return fromCmd ? nodeEntry(fromCmd) : null;
     }
+    if (win || !deps.isFile(candidate)) return null;
+    // POSIX npm bin: usually a symlink to .../@sap/datasphere-cli/terminal.js.
+    let real = candidate;
+    try { real = deps.realpath(candidate); } catch { /* keep the link path */ }
+    if (/\.(c|m)?js$/i.test(real)) return nodeEntry(real);
+    try {
+      if (/^#!.*\bnode\b/.test(deps.readHead(real).split("\n")[0] ?? "")) return nodeEntry(real);
+    } catch { /* unreadable */ }
+    // Executable wrapper script: run it directly (still without a shell).
+    return { command: real, argsPrefix: [], displayPath: real };
+  };
 
-    if (candidate.endsWith(".cmd") || candidate.endsWith(".bat")) {
-      // Prefer resolving the npm shim to terminal.js (no shell:true).
-      const fromCmd = tryResolveTerminalFromCmd(candidate);
-      if (fromCmd) {
-        return {
-          command: process.execPath,
-          argsPrefix: [fromCmd],
-          displayPath: fromCmd,
-        };
-      }
-    }
+  const explicit: string[] = [];
+  if (preferred?.trim()) explicit.push(preferred.trim());
+  if (configuredPath?.trim()) explicit.push(configuredPath.trim());
+
+  const appData = deps.env.APPDATA?.trim();
+  const windowsPrefix = win && appData
+    ? [path.join(appData, "npm", "node_modules", ...CLI_PACKAGE), path.join(appData, "npm", "datasphere.cmd")]
+    : [];
+
+  const onPath = (deps.env.PATH ?? deps.env.Path ?? "")
+    .split(win ? ";" : ":")
+    .map((d) => d.trim().replace(/^"(.*)"$/, "$1"))
+    .filter(Boolean)
+    .map((dir) => path.join(dir, win ? "datasphere.cmd" : "datasphere"));
+
+  for (const candidate of [...explicit, ...windowsPrefix, ...onPath]) {
+    const entry = tryCandidate(candidate);
+    if (entry) return entry;
   }
 
-  // Fall back to PATH lookup via `where`/`which` is fragile; try common global path.
-  const npmRoot = join(
-    process.env.APPDATA || "",
-    "npm",
-    "node_modules",
-    "@sap",
-    "datasphere-cli",
-    "terminal.js",
-  );
-  if (existsSync(npmRoot)) {
-    return {
-      command: process.execPath,
-      argsPrefix: [npmRoot],
-      displayPath: npmRoot,
-    };
+  const roots: string[] = [];
+  const prefix = deps.env.NPM_CONFIG_PREFIX?.trim() || deps.env.npm_config_prefix?.trim();
+  if (prefix) roots.push(win ? path.join(prefix, "node_modules") : path.join(prefix, "lib", "node_modules"));
+  if (!win) {
+    roots.push(
+      "/usr/local/lib/node_modules",
+      "/usr/lib/node_modules",
+      "/opt/homebrew/lib/node_modules",
+      path.join(deps.homedir, ".npm-global", "lib", "node_modules"),
+    );
   }
-
+  for (const root of roots) {
+    const entry = tryCandidate(path.join(root, ...CLI_PACKAGE));
+    if (entry) return entry;
+  }
+  const npmRoot = deps.npmRootGlobal();
+  if (npmRoot) return tryCandidate(path.join(npmRoot, ...CLI_PACKAGE));
   return null;
 }
 
-function tryResolveTerminalFromCmd(cmdPath: string): string | null {
+function resolveDatasphereEntry(preferred?: string): CliEntry | null {
+  return resolveDatasphereEntryWith(defaultResolveDeps(), preferred, config.cli.path);
+}
+
+function tryResolveTerminalFromCmd(cmdPath: string, deps: ResolveDeps = defaultResolveDeps()): string | null {
+  const path = deps.platform === "win32" ? win32 : posix;
   try {
-    const body = readFileSync(cmdPath, "utf8");
+    const body = deps.readHead(cmdPath);
     const match = body.match(
       /["']?%dp0%\\?node_modules\\@sap\\datasphere-cli\\terminal\.js["']?/i,
     );
     if (match) {
-      const resolved = join(
-        dirname(cmdPath),
-        "node_modules",
-        "@sap",
-        "datasphere-cli",
-        "terminal.js",
-      );
-      if (existsSync(resolved)) return resolved;
+      const resolved = path.join(path.dirname(cmdPath), "node_modules", ...CLI_PACKAGE);
+      if (deps.exists(resolved)) return resolved;
     }
     const abs = body.match(
       /["']([^"']*node_modules[/\\]@sap[/\\]datasphere-cli[/\\]terminal\.js)["']/i,
     );
-    if (abs?.[1] && existsSync(abs[1])) return abs[1];
+    if (abs?.[1] && deps.exists(abs[1])) return abs[1];
   } catch {
     /* ignore */
   }
@@ -670,6 +733,22 @@ export async function datasphereCliStatus(): Promise<CliStatus> {
   };
 }
 
+/**
+ * Cache invalidation after a repository mutation. HTTP or several tenants: only the affected tenant's entries
+ * (all its users), other tenants keep their cache. Single-tenant stdio: everything, as before.
+ */
+export function invalidateAfterCliWrite(
+  tenantId: string,
+  mode: { transport: "stdio" | "http"; tenantCount: number } = { transport: currentContext().transport, tenantCount: listTenants().length },
+): "tenant" | "all" {
+  if (mode.transport === "http" || mode.tenantCount > 1) {
+    clearTenantCache(tenantId);
+    return "tenant";
+  }
+  clearCache();
+  return "all";
+}
+
 let httpWorkspace: string | undefined;
 
 /** HTTP mode: confine working_directory and --file-path to this server directory (undefined = no file paths). */
@@ -797,7 +876,7 @@ async function executeCli(
     }
     // A failed or timed-out mutation may still have changed backend state.
     if (sanitized[0] === "objects" && ["create", "update", "delete", "move-to-folder"].includes(sanitized[2])) {
-      clearCache();
+      invalidateAfterCliWrite(tenant.id);
     }
   }
 }

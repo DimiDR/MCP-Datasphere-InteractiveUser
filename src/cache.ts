@@ -22,11 +22,13 @@ export type CacheStats = {
 
 export class TtlCache {
   private store = new Map<string, CacheEntry<unknown>>();
-  private inflight = new Map<string, Promise<unknown>>();
+  /**
+   * Running fetches. `cancelled` is set by clear()/clearPrefix(), so a fetch started before a mutation never
+   * repopulates the cache afterwards (also when only one tenant's partition was cleared).
+   */
+  private inflight = new Map<string, { promise: Promise<unknown>; cancelled: boolean }>();
   private hits = 0;
   private misses = 0;
-  /** Bumped on clear() so a fetch started before a mutation never repopulates the cache afterwards. */
-  private generation = 0;
 
   constructor(
     private enabled: boolean,
@@ -61,13 +63,13 @@ export class TtlCache {
       this.store.delete(key);
     }
 
-    let pending = this.inflight.get(key) as Promise<T> | undefined;
+    let pending = this.inflight.get(key)?.promise as Promise<T> | undefined;
     if (!pending) {
       this.misses++;
-      const generation = this.generation;
+      const flight = { promise: undefined as unknown as Promise<unknown>, cancelled: false };
       pending = fetcher()
         .then((value) => {
-          if (generation === this.generation) {
+          if (!flight.cancelled) {
             this.inflight.delete(key);
             if (shouldCache(value)) {
               this.store.set(key, { value, expiresAt: Date.now() + this.ttlMs });
@@ -77,10 +79,11 @@ export class TtlCache {
           return value;
         })
         .catch((err) => {
-          if (generation === this.generation) this.inflight.delete(key);
+          if (!flight.cancelled) this.inflight.delete(key);
           throw err;
         });
-      this.inflight.set(key, pending);
+      flight.promise = pending;
+      this.inflight.set(key, flight);
     }
 
     const value = await pending;
@@ -101,11 +104,16 @@ export class TtlCache {
   /** Drop all entries (and in-flight fetches) whose key starts with `prefix`. */
   clearPrefix(prefix: string): void {
     for (const key of [...this.store.keys()]) if (key.startsWith(prefix)) this.store.delete(key);
-    for (const key of [...this.inflight.keys()]) if (key.startsWith(prefix)) this.inflight.delete(key);
+    for (const [key, flight] of [...this.inflight]) {
+      if (key.startsWith(prefix)) {
+        flight.cancelled = true;
+        this.inflight.delete(key);
+      }
+    }
   }
 
   clear(): void {
-    this.generation++;
+    for (const flight of this.inflight.values()) flight.cancelled = true;
     this.store.clear();
     this.inflight.clear();
     this.hits = 0;
@@ -174,6 +182,18 @@ export function clearCache(scope?: CacheScope): void {
     return;
   }
   const prefix = `${scopePrefix(scope)}:`;
+  metadataCache.clearPrefix(prefix);
+  queryCache.clearPrefix(prefix);
+  cliCache.clearPrefix(prefix);
+}
+
+/**
+ * Clear every partition (all principals) of one tenant. Used after repository mutations in HTTP or
+ * multi-tenant mode: the change is visible to every user of that tenant, but not to other tenants.
+ */
+export function clearTenantCache(tenantId: string): void {
+  if (!tenantId || tenantId.includes(":")) throw new Error("clearTenantCache requires a tenant id.");
+  const prefix = `${tenantId}:`;
   metadataCache.clearPrefix(prefix);
   queryCache.clearPrefix(prefix);
   cliCache.clearPrefix(prefix);

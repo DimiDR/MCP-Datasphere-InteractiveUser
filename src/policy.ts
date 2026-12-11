@@ -135,8 +135,13 @@ export function assertOperation(policy: Policy, operation: Operation, space?: st
   }
 }
 
-const objectTypes = new Set([
-  "remote-tables", "local-tables", "views", "analytic-models", "er-models",
+/**
+ * Approved `objects <type>` groups. `packages` and the deleteAnyway delete option are in the tenant discovery
+ * document (2026.10); `logical-tables` is a newer CLI group and is approved with the same list/read/create/
+ * update/delete safeguards (the installed CLI rejects it as unknown command if the tenant does not offer it).
+ */
+export const objectTypes: ReadonlySet<string> = new Set([
+  "remote-tables", "local-tables", "logical-tables", "packages", "views", "analytic-models", "er-models",
   "data-flows", "replication-flows", "transformation-flows", "task-chains",
   "data-access-controls", "business-entities", "fact-models", "consumption-models",
   "intelligent-lookups", "contexts", "types", "ontologies", "services", "folders",
@@ -182,7 +187,9 @@ export function authorizeCli(policy: Policy, args: string[]): string[] {
     ["--file-path", "--input", "--custom-validation-options"].forEach((f) => valueFlags.add(f));
     ["--save-anyway", "--allow-missing-dependencies", "--no-deploy"].forEach((f) => boolFlags.add(f));
   }
-  if (operation === "delete") boolFlags.add("--force");
+  // --delete-anyway (discovery: deleteAnyway) deletes even if other objects depend on it; only reachable when
+  // delete itself is allowed (assertOperation below) - never for read or write commands.
+  if (operation === "delete") ["--force", "--delete-anyway"].forEach((f) => boolFlags.add(f));
   if (spaces && action === "read") boolFlags.add("--no-space-definition");
   const output = args.slice(0, objects ? 3 : 2);
   const seen = new Set<string>();
