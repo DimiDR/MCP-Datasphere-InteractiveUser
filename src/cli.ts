@@ -1,23 +1,29 @@
 import { spawn } from "node:child_process";
 import {
+  cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
-  rmdirSync,
+  rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { config } from "./config.js";
-import { currentCacheScope, currentContext, currentPolicy, currentTenant } from "./context.js";
+import { currentCacheScope, currentContext, currentPolicy, currentTenant, principalHash } from "./context.js";
+import type { TenantConfig } from "./tenants.js";
 import { authorizeCli } from "./policy.js";
 import { cacheKey, cliCache, clearCache } from "./cache.js";
 import { Semaphore } from "./http.js";
 import { checkedConnectionPayload, checkedObjectPayload, snapshotArgs } from "./object-safeguard.js";
 import { checkedCliReadOutput } from "./read-safeguard.js";
 import {
+  cliCacheDir,
   cliFailureHints,
   inspectCliCache,
   isCliCacheFailure,
@@ -25,19 +31,151 @@ import {
 } from "./cli-cache.js";
 import {
   authStatus,
+  currentSlot,
   getValidAccessToken,
   loadToken,
+  type TokenSet,
 } from "./oauth.js";
 
 const MAX_OUTPUT_CHARS = 2_000_000;
 /** Do not keep huge exports in memory. */
 const MAX_CACHED_OUTPUT_CHARS = 1_000_000;
 
-/** Each CLI call is a full Node process (~1-3 s startup, ~100 MB). Bound parallel spawns. */
-const cliSlots = new Semaphore((() => {
-  const n = Number(process.env.DSP_CLI_CONCURRENCY);
-  return Number.isInteger(n) && n >= 1 ? Math.min(n, 16) : 4;
-})());
+function envLimit(name: string, fallback: number): number {
+  const n = Number(process.env[name]);
+  return Number.isInteger(n) && n >= 1 ? Math.min(n, 16) : fallback;
+}
+
+/** One semaphore per key, dropped again when idle. */
+class KeyedLimiter {
+  private entries = new Map<string, { sem: Semaphore; users: number }>();
+  constructor(private readonly limit: number) {}
+  async run<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    let entry = this.entries.get(key);
+    if (!entry) {
+      entry = { sem: new Semaphore(this.limit), users: 0 };
+      this.entries.set(key, entry);
+    }
+    entry.users++;
+    try {
+      return await entry.sem.run(fn);
+    } finally {
+      if (--entry.users === 0) this.entries.delete(key);
+    }
+  }
+  size(): number {
+    return this.entries.size;
+  }
+}
+
+/**
+ * Fair CLI admission. Each CLI call is a full Node process (~1-3 s startup, ~100 MB), so spawns are bounded:
+ * per user <= perUser, per tenant <= perTenant, globally <= global. Slots are taken in that order, so one
+ * user's burst waits in its own queue instead of occupying all global slots.
+ */
+export class FairCliQueue {
+  private readonly users: KeyedLimiter;
+  private readonly tenants: KeyedLimiter;
+  private readonly global: Semaphore;
+  constructor(readonly limits: { global: number; perTenant: number; perUser: number }) {
+    this.users = new KeyedLimiter(limits.perUser);
+    this.tenants = new KeyedLimiter(limits.perTenant);
+    this.global = new Semaphore(limits.global);
+  }
+  run<T>(tenantId: string, userKey: string | null, fn: () => Promise<T>): Promise<T> {
+    const tenantAndGlobal = () => this.tenants.run(tenantId, () => this.global.run(fn));
+    // The single local stdio user is not throttled per user.
+    return userKey ? this.users.run(userKey, tenantAndGlobal) : tenantAndGlobal();
+  }
+  idle(): boolean {
+    return this.users.size() === 0 && this.tenants.size() === 0;
+  }
+}
+
+const globalCliLimit = envLimit("DSP_CLI_CONCURRENCY", 4);
+const cliQueue = new FairCliQueue({
+  global: globalCliLimit,
+  perTenant: envLimit("DSP_CLI_TENANT_CONCURRENCY", globalCliLimit),
+  perUser: envLimit("DSP_CLI_USER_CONCURRENCY", 2),
+});
+
+const CALL_DIR_PREFIX = "dsp-mcp-cli-";
+
+/** Remove per-call directories (secrets, payload snapshots, temp homes) left behind by a crashed process. */
+export function sweepStaleCliDirs(maxAgeMs = 60 * 60 * 1000, dir = tmpdir()): number {
+  let removed = 0;
+  let names: string[] = [];
+  try { names = readdirSync(dir); } catch { return 0; }
+  const cutoff = Date.now() - maxAgeMs;
+  for (const name of names) {
+    if (!name.startsWith(CALL_DIR_PREFIX)) continue;
+    const path = join(dir, name);
+    try {
+      if (statSync(path).mtimeMs < cutoff) {
+        rmSync(path, { recursive: true, force: true });
+        removed++;
+      }
+    } catch { /* already gone or not ours */ }
+  }
+  return removed;
+}
+
+/**
+ * Content of the CLI secrets file. Default: only tenantUrl + access_token - no refresh token and no client
+ * secret, so the CLI cannot rotate the refresh token the server holds. DSP_CLI_SECRETS_MODE=full restores the
+ * previous behaviour (stdio only).
+ */
+export function buildCliSecrets(tenant: TenantConfig, token: TokenSet, mode: "access-token" | "full"): Record<string, string> {
+  if (mode === "access-token") return { tenantUrl: tenant.tenantUrl, access_token: token.access_token };
+  const secrets: Record<string, string> = {
+    tenantUrl: tenant.tenantUrl,
+    access_token: token.access_token,
+    client_id: tenant.oauth.clientId,
+    client_secret: tenant.oauth.clientSecret(),
+    authorization_url: tenant.oauth.authorizeUrl,
+    token_url: tenant.oauth.tokenUrl,
+  };
+  if (token.refresh_token) secrets.refresh_token = token.refresh_token;
+  return secrets;
+}
+
+function secretsMode(): "access-token" | "full" {
+  const raw = process.env.DSP_CLI_SECRETS_MODE?.trim() || "access-token";
+  if (raw !== "access-token" && raw !== "full") throw new Error("DSP_CLI_SECRETS_MODE must be access-token or full.");
+  if (raw === "full" && currentContext().transport === "http") {
+    throw new Error("Safeguard: DSP_CLI_SECRETS_MODE=full is not allowed in HTTP mode (refresh tokens never leave the server).");
+  }
+  return raw;
+}
+
+/** HTTP (or DSP_CLI_HOME_MODE=per-call): every CLI call gets its own short-lived HOME so identities never mix. */
+function perCallHome(): boolean {
+  return currentContext().transport === "http" || process.env.DSP_CLI_HOME_MODE?.trim() === "per-call";
+}
+
+const notSecrets = (src: string) => basename(src) !== "secrets.json";
+
+/** Copy the tenant template (discovery/settings, never secrets.json) into the call directory. */
+export function preparePerCallHome(template: string | null, callDir: string): string {
+  const home = join(callDir, "home");
+  if (template && existsSync(template)) {
+    prepareIsolatedCliHome(template);
+    cpSync(template, home, { recursive: true, filter: notSecrets });
+  }
+  const cache = cliCacheDir(home);
+  mkdirSync(cache, { recursive: true, mode: 0o700 });
+  rmSync(join(cache, "secrets.json"), { force: true });
+  return home;
+}
+
+/** After a successful `config cache init` in a per-call home, refresh the tenant template (without secrets). */
+function updateTemplate(template: string | null, home: string): void {
+  if (!template) return;
+  try {
+    mkdirSync(cliCacheDir(template), { recursive: true, mode: 0o700 });
+    cpSync(cliCacheDir(home), cliCacheDir(template), { recursive: true, force: true, filter: notSecrets });
+  } catch { /* the next call simply re-initializes */ }
+}
 
 let cachedVersion: { key: string; value: string | null } | undefined;
 
@@ -179,62 +317,53 @@ function tryResolveTerminalFromCmd(cmdPath: string): string | null {
   return null;
 }
 
-async function writeSecretsFile(): Promise<{ path: string; cleanup: () => void }> {
-  const tenant = currentTenant();
-  await getValidAccessToken();
-  const token = loadToken();
+type CallDir = { dir: string; secretsPath: string; home: string | null; perCall: boolean; cleanup: () => void };
+
+/** Private per-call directory (0700) with secrets.json (0600) and, if needed, the temp HOME. Removed in finally. */
+async function createCallDir(tenant: TenantConfig, timeoutMs: number): Promise<CallDir> {
+  const slot = currentSlot();
+  // Refresh early so the access token outlives the CLI process (the CLI gets no refresh token).
+  await getValidAccessToken(slot, timeoutMs + 60_000);
+  const token = loadToken(slot);
   if (!token?.access_token) {
     throw new Error(
       "Not authenticated. Call login_interactive first (opens browser for Authorization Code).",
     );
   }
-
-  const dir = mkdtempSync(join(tmpdir(), "dsp-mcp-cli-"));
-  const path = join(dir, "secrets.json");
-  const secrets: Record<string, string> = {
-    tenantUrl: tenant.tenantUrl,
-    access_token: token.access_token,
-    client_id: tenant.oauth.clientId,
-    client_secret: tenant.oauth.clientSecret(),
-    authorization_url: tenant.oauth.authorizeUrl,
-    token_url: tenant.oauth.tokenUrl,
-  };
-  if (token.refresh_token) secrets.refresh_token = token.refresh_token;
-
-  writeFileSync(path, JSON.stringify(secrets, null, 2), {
-    encoding: "utf8",
-    mode: 0o600,
-  });
-
-  return {
-    path,
-    cleanup: () => {
-      try {
-        unlinkSync(path);
-      } catch {
-        /* ignore */
-      }
-      try {
-        rmdirSync(dir);
-      } catch {
-        /* ignore */
-      }
-    },
-  };
+  const mode = secretsMode();
+  const dir = mkdtempSync(join(tmpdir(), CALL_DIR_PREFIX));
+  const cleanup = () => { rmSync(dir, { recursive: true, force: true }); };
+  try {
+    const secretsPath = join(dir, "secrets.json");
+    writeFileSync(secretsPath, JSON.stringify(buildCliSecrets(tenant, token, mode), null, 2), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    const perCall = perCallHome();
+    let home = tenant.cliHome;
+    if (perCall) home = preparePerCallHome(tenant.cliHome, dir);
+    else if (home) prepareIsolatedCliHome(home);
+    return { dir, secretsPath, home, perCall, cleanup };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
 }
 
 function spawnCli(
   entry: { command: string; argsPrefix: string[] },
   cliArgs: string[],
-  options: { cwd: string; timeoutMs: number; secretsPath: string },
+  options: { cwd: string; timeoutMs: number; secretsPath: string; home: string | null },
 ) {
-  return cliSlots.run(() => spawnCliNow(entry, cliArgs, options));
+  const ctx = currentContext();
+  const userKey = ctx.principal.kind === "local" ? null : `${ctx.tenant.id}|${principalHash(ctx.principal)}`;
+  return cliQueue.run(ctx.tenant.id, userKey, () => spawnCliNow(entry, cliArgs, options));
 }
 
 function spawnCliNow(
   entry: { command: string; argsPrefix: string[] },
   cliArgs: string[],
-  options: { cwd: string; timeoutMs: number; secretsPath: string },
+  options: { cwd: string; timeoutMs: number; secretsPath: string; home: string | null },
 ): Promise<{
   exitCode: number | null;
   stdout: string;
@@ -242,7 +371,6 @@ function spawnCliNow(
   timedOut: boolean;
 }> {
   const tenant = currentTenant();
-  if (tenant.cliHome) prepareIsolatedCliHome(tenant.cliHome);
   const fullArgs = [
     ...entry.argsPrefix,
     ...cliArgs,
@@ -258,7 +386,7 @@ function spawnCliNow(
       cwd: options.cwd,
       shell: false,
       windowsHide: true,
-      env: cliEnv(tenant.cliHome),
+      env: cliEnv(options.home),
     });
 
     let stdout = "";
@@ -623,8 +751,10 @@ async function executeCli(
   entry: NonNullable<ReturnType<typeof resolveDatasphereEntry>>,
   timeoutMs: number,
 ): Promise<CliRunResult> {
-  const secrets = await writeSecretsFile();
-  const payloadPath = join(dirname(secrets.path), "checked-object.json");
+  const tenant = currentTenant();
+  const call = await createCallDir(tenant, timeoutMs);
+  const payloadPath = join(call.dir, "checked-object.json");
+  const spawnOptions = { cwd, timeoutMs, secretsPath: call.secretsPath, home: call.home };
   try {
     let executionArgs = sanitized;
     if (payload !== undefined) {
@@ -633,11 +763,7 @@ async function executeCli(
     }
     const preWarnings = graphicalViewUiModelWarnings(executionArgs, cwd);
 
-    let result = await spawnCli(entry, executionArgs, {
-      cwd,
-      timeoutMs,
-      secretsPath: secrets.path,
-    });
+    let result = await spawnCli(entry, executionArgs, spawnOptions);
 
     let cacheInitRetried = false;
     if (
@@ -646,17 +772,10 @@ async function executeCli(
       isCliCacheFailure(result.stdout, result.stderr)
     ) {
       cacheInitRetried = true;
-      const init = await spawnCli(entry, ["config", "cache", "init"], {
-        cwd,
-        timeoutMs,
-        secretsPath: secrets.path,
-      });
+      const init = await spawnCli(entry, ["config", "cache", "init"], spawnOptions);
       if (init.exitCode === 0 && !init.timedOut) {
-        result = await spawnCli(entry, executionArgs, {
-          cwd,
-          timeoutMs,
-          secretsPath: secrets.path,
-        });
+        if (call.perCall && call.home) updateTemplate(tenant.cliHome, call.home);
+        result = await spawnCli(entry, executionArgs, spawnOptions);
       } else {
         return packResult(sanitized, init, {
           cache_init_retried: true,
@@ -673,7 +792,8 @@ async function executeCli(
     try {
       if (payload !== undefined && existsSync(payloadPath)) unlinkSync(payloadPath);
     } finally {
-      secrets.cleanup();
+      // Secrets, payload snapshot and temp HOME go away together, also after errors and timeouts.
+      call.cleanup();
     }
     // A failed or timed-out mutation may still have changed backend state.
     if (sanitized[0] === "objects" && ["create", "update", "delete", "move-to-folder"].includes(sanitized[2])) {

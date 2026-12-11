@@ -6,6 +6,7 @@ import { URL } from "node:url";
 import open from "open";
 import { currentContext, currentTenant, principalHash, type Principal } from "./context.js";
 import { DEFAULT_TENANT_ID, type TenantConfig } from "./tenants.js";
+import { audit } from "./audit.js";
 import { dspFetch } from "./http.js";
 
 export type TokenSet = {
@@ -256,7 +257,20 @@ async function refreshAccessToken(tenant: TenantConfig, refreshToken: string): P
 
 const refreshInFlight = new Map<string, Promise<string>>();
 
+/**
+ * Per-user identity without a usable token: the user must (re)connect via the personal link from
+ * login_interactive. Stable code so clients can react instead of parsing prose.
+ */
+export class ReconnectRequiredError extends Error {
+  readonly code = "RECONNECT_REQUIRED";
+  constructor(tenantId: string, reason: string) {
+    super(`RECONNECT_REQUIRED: ${reason} Call login_interactive${tenantId === DEFAULT_TENANT_ID ? "" : ` (tenant '${tenantId}')`} to get your personal connect link, open it in a browser, then retry.`);
+    this.name = "ReconnectRequiredError";
+  }
+}
+
 function notAuthenticated(slot: TokenSlot, reason: string): Error {
+  if (slot.perUser) return new ReconnectRequiredError(slot.tenant.id, `No Datasphere connection for tenant '${slot.tenant.id}'.`);
   return new Error(`${reason} Call tool login_interactive${slot.tenant.id === DEFAULT_TENANT_ID ? "" : ` with tenant '${slot.tenant.id}'`} first (opens browser for Authorization Code).`);
 }
 
@@ -285,8 +299,21 @@ export async function getValidAccessToken(slot: TokenSlot = currentSlot(), minVa
   if (!pending) {
     const { refresh_token: refreshToken, env_token_hash: envHash } = token;
     pending = (async () => {
-      const refreshed = { ...await refreshAccessToken(slot.tenant, refreshToken), env_token_hash: envHash };
+      let fresh: TokenSet;
+      try {
+        fresh = await refreshAccessToken(slot.tenant, refreshToken);
+      } catch (error) {
+        audit({ event: "token_refresh", level: "warn", tenant: slot.tenant.id, perUser: slot.perUser, status: "error", errorMessage: error instanceof Error ? error.message : String(error) });
+        // Per-user refresh tokens expire (default 30 days) or get revoked: ask for a reconnect, not a retry.
+        if (slot.perUser && /\((400|401)\)/.test(error instanceof Error ? error.message : "")) {
+          clearToken(slot);
+          throw new ReconnectRequiredError(slot.tenant.id, "Your Datasphere session expired or was revoked.");
+        }
+        throw error;
+      }
+      const refreshed = { ...fresh, env_token_hash: envHash };
       saveToken(refreshed, slot);
+      audit({ event: "token_refresh", tenant: slot.tenant.id, perUser: slot.perUser, status: "success" });
       return refreshed.access_token;
     })().finally(() => { refreshInFlight.delete(slot.key); });
     refreshInFlight.set(slot.key, pending);

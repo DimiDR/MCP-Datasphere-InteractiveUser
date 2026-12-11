@@ -26,6 +26,8 @@ import {
   warmCache,
 } from "./datasphere.js";
 import { authStatus, clearToken, currentSlot, loginInteractive, slotFor } from "./oauth.js";
+import { createConnectLink } from "./oauth-code.js";
+import { audit } from "./audit.js";
 import { datasphereCliRun, datasphereCliStatus } from "./cli.js";
 import { listTableNames, tableTypes } from "./tables.js";
 import { createFolder, listFolders, moveObjectsToFolder } from "./folders.js";
@@ -173,7 +175,7 @@ function registerTools(server: McpServer): void {
 
   server.tool(
     "login_interactive",
-    "OAuth Authorization Code login (Interactive Usage). Opens browser, listens on DSP_OAUTH_REDIRECT_URI, stores token in DSP_TOKEN_FILE (default .token.json; none = memory only).",
+    "OAuth Authorization Code login (Interactive Usage). Local (stdio): opens browser, listens on DSP_OAUTH_REDIRECT_URI, stores token in DSP_TOKEN_FILE (default .token.json; none = memory only). Server (HTTP, per-user tenant): returns a personal connect link to open in the browser; call this when a tool reports RECONNECT_REQUIRED.",
     {
       open_browser: z.boolean().optional().describe("Open browser (default true)."),
       timeout_seconds: z.number().int().min(30).max(900).optional(),
@@ -182,7 +184,16 @@ function registerTools(server: McpServer): void {
       try {
         if (currentContext().transport === "http") {
           // Never open a browser or a localhost listener on the server.
-          throw new Error(`Tenant '${currentTenant().id}' uses a shared Datasphere token that the operator provisions (npm run login / DSP_ACCESS_TOKEN on the server). Shared tokens are read-only over HTTP.`);
+          if (!currentSlot().perUser) {
+            throw new Error(`Tenant '${currentTenant().id}' uses a shared Datasphere token that the operator provisions (npm run login / DSP_ACCESS_TOKEN on the server). Shared tokens are read-only over HTTP.`);
+          }
+          const link = createConnectLink();
+          return text({
+            ok: true,
+            action_required: "Open connect_url in your browser and sign in to SAP Datasphere with your own account. The link is personal, single-use and expires at expires_at. Then retry your request.",
+            ...link,
+            current: authStatus(),
+          });
         }
         const result = await loginInteractive({
           openBrowser: open_browser,
@@ -203,6 +214,7 @@ function registerTools(server: McpServer): void {
       }
       clearToken(slot);
       clearOwnCache();
+      if (slot.perUser) audit({ event: "logout", requestId: currentContext().requestId, tenant: slot.tenant.id });
       return text({ ok: true, message: "Token and cache cleared." });
     } catch (e) {
       return err(e);

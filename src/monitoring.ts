@@ -1,6 +1,7 @@
 import { assertObjectName, assertOperation } from "./policy.js";
 import { checkedTaskLog, filterNamedList, redactSecrets } from "./read-safeguard.js";
-import { currentCacheScope, currentPolicy, currentTenant } from "./context.js";
+import { currentCacheScope, currentContext, currentPolicy, currentTenant } from "./context.js";
+import { audit } from "./audit.js";
 import { dspFetch, mapLimit } from "./http.js";
 import { getValidAccessToken } from "./oauth.js";
 import { cacheKey, metadataCache } from "./cache.js";
@@ -319,6 +320,8 @@ async function assertConsentForTaskChain(action: string): Promise<ConsentInfo | 
     return { status: "UNKNOWN", message: `Consent status could not be checked: ${errorMessage(error)}` };
   }
   if (consent.status === "NO_CONSENT" || consent.status === "CONSENT_EXPIRED") {
+    const ctx = currentContext();
+    audit({ event: "consent_missing", level: "warn", requestId: ctx.requestId, tenant: ctx.tenant.id, tool: action, consent: consent.status });
     throw new Error(`${action} blocked before starting: ${consent.message}`);
   }
   return consent;
