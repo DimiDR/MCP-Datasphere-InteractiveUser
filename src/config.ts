@@ -14,7 +14,14 @@ if (existsSync(envPath)) {
   loadEnv({ path: envPath });
 }
 
+/**
+ * The implicit single tenant from `.env` exists when DSP_TENANT_URL is set. Without it the server can
+ * still start from tenants.json (multi-tenant); then the `.env` OAuth values are not required.
+ */
+export const envTenantConfigured = Boolean(process.env.DSP_TENANT_URL?.trim());
+
 function required(name: string, value: string | undefined): string {
+  if (!envTenantConfigured && !value?.trim()) return "";
   if (!value?.trim()) {
     throw new Error(
       `Missing ${name}. Copy .env.example to .env and set the OAuth client secret.`,
@@ -58,8 +65,11 @@ export const config = {
       "DSP_OAUTH_CLIENT_ID",
       process.env.DSP_OAUTH_CLIENT_ID,
     ),
-    clientSecret: () =>
-      required("DSP_OAUTH_CLIENT_SECRET", process.env.DSP_OAUTH_CLIENT_SECRET),
+    clientSecret: () => {
+      const secret = process.env.DSP_OAUTH_CLIENT_SECRET?.trim();
+      if (!secret) throw new Error("Missing DSP_OAUTH_CLIENT_SECRET. Copy .env.example to .env and set the OAuth client secret.");
+      return secret;
+    },
     authorizeUrl: required(
       "DSP_OAUTH_AUTHORIZE_URL",
       process.env.DSP_OAUTH_AUTHORIZE_URL,

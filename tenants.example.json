@@ -1,0 +1,39 @@
+{
+  "defaultTenant": "dev",
+  "tenants": [
+    {
+      "id": "dev",
+      "tenantUrl": "https://<dev-tenant>.<region>.hcs.cloud.sap",
+      "defaultSpaceId": "DEV_SPACE",
+      "oauth": {
+        "clientId": "<interactive-usage-client-id>",
+        "clientSecretRef": "env:DSP_DEV_CLIENT_SECRET",
+        "authorizeUrl": "https://<dev-tenant>.authentication.<region>.hana.ondemand.com/oauth/authorize",
+        "tokenUrl": "https://<dev-tenant>.authentication.<region>.hana.ondemand.com/oauth/token",
+        "redirectUri": "http://localhost:8080/callback"
+      },
+      "policy": {
+        "allowRead": true,
+        "allowWrite": true,
+        "allowDelete": false,
+        "writeSpaces": ["DEV_SPACE"],
+        "writeObjectPrefixes": ["Z_MCP_"],
+        "readObjectPrefixes": []
+      },
+      "identity": { "mode": "shared" }
+    },
+    {
+      "id": "prod",
+      "tenantUrl": "https://<prod-tenant>.<region>.hcs.cloud.sap",
+      "oauth": {
+        "clientId": "<interactive-usage-client-id>",
+        "clientSecretRef": "file:secrets/prod-client-secret",
+        "authorizeUrl": "https://<prod-tenant>.authentication.<region>.hana.ondemand.com/oauth/authorize",
+        "tokenUrl": "https://<prod-tenant>.authentication.<region>.hana.ondemand.com/oauth/token",
+        "redirectUri": "http://localhost:8080/callback"
+      },
+      "policy": { "allowRead": true, "allowWrite": false, "allowDelete": false },
+      "identity": { "mode": "shared" }
+    }
+  ]
+}

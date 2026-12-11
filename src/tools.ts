@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { currentCacheScope, currentContext, currentPolicy, currentTenant } from "./context.js";
-import { analyticalDataUrlFor } from "./tenants.js";
+import { analyticalDataUrlFor, defaultTenant, listTenants } from "./tenants.js";
 import {
   clearCache,
   fetchAnalyticalService,
@@ -25,7 +25,7 @@ import {
   queryRelationalEntity,
   warmCache,
 } from "./datasphere.js";
-import { authStatus, clearToken, loginInteractive } from "./oauth.js";
+import { authStatus, clearToken, loginInteractive, slotFor } from "./oauth.js";
 import { datasphereCliRun, datasphereCliStatus } from "./cli.js";
 import { listTableNames, tableTypes } from "./tables.js";
 import { createFolder, listFolders, moveObjectsToFolder } from "./folders.js";
@@ -233,6 +233,36 @@ function registerTools(server: McpServer): void {
       return err(e);
     }
   });
+
+  server.tool(
+    "list_tenants",
+    "List the configured Datasphere tenants (id, URL, identity mode, safeguard ceiling, whether you are connected). No secrets. Use the id as the tenant argument where tools offer one.",
+    {},
+    async () => {
+      try {
+        const ctx = currentContext();
+        return text({
+          current_tenant: ctx.tenant.id,
+          default_tenant: defaultTenant().id,
+          tenants: listTenants().map((t) => {
+            const status = authStatus(slotFor(t, ctx.principal));
+            return {
+              id: t.id,
+              tenant_url: t.tenantUrl,
+              api_url: t.apiUrl === t.tenantUrl ? undefined : t.apiUrl,
+              identity: t.identity,
+              default_space_id: t.spaceId || null,
+              safeguard: t.policy,
+              authenticated: status.authenticated,
+              has_refresh_token: status.has_refresh_token,
+            };
+          }),
+        });
+      } catch (e) {
+        return err(e);
+      }
+    },
+  );
 
   // ── Catalog ─────────────────────────────────────────────────────────────
 

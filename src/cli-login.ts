@@ -4,16 +4,27 @@
  * Usage: npm run login
  * Optional: LOGIN_TIMEOUT_SECONDS=900 npm run login
  * Token path: DSP_TOKEN_FILE (default <root>/.token.json; "none" = memory only).
+ * Multi-tenant (tenants.json): LOGIN_TENANT=<id> npm run login (default: the default tenant).
  */
+import { LOCAL_PRINCIPAL, newRequestId, runWithContext } from "./context.js";
 import { loginInteractive, authStatus, loadToken } from "./oauth.js";
+import { initTenantRegistry } from "./tenant-registry.js";
+import { defaultTenant, getTenant } from "./tenants.js";
 
+initTenantRegistry();
+const tenant = process.env.LOGIN_TENANT?.trim() ? getTenant(process.env.LOGIN_TENANT.trim()) : defaultTenant();
 const timeoutSeconds = Number(process.env.LOGIN_TIMEOUT_SECONDS || "900");
-const result = await loginInteractive({
-  openBrowser: true,
-  timeoutMs: Math.max(30, timeoutSeconds) * 1000,
-});
+const { result, token, status } = await runWithContext(
+  { requestId: newRequestId(), tenant, principal: LOCAL_PRINCIPAL, transport: "stdio" },
+  async () => {
+    const loginResult = await loginInteractive({
+      openBrowser: true,
+      timeoutMs: Math.max(30, timeoutSeconds) * 1000,
+    });
+    return { result: loginResult, token: loadToken(), status: authStatus() };
+  },
+);
 let identity = null;
-const token = loadToken();
 if (token?.access_token) {
   try {
     const payload = JSON.parse(
@@ -32,4 +43,4 @@ if (token?.access_token) {
     identity = { decode_error: true };
   }
 }
-console.log(JSON.stringify({ ok: true, ...result, ...authStatus(), identity }, null, 2));
+console.log(JSON.stringify({ ok: true, tenant: tenant.id, ...result, ...status, identity }, null, 2));

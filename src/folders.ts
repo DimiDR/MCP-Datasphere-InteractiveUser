@@ -1,5 +1,6 @@
 import { datasphereCliRun, parseCliJson, type CliRunResult } from "./cli.js";
-import { FOLDER_NAME, folderMovableTypes } from "./policy.js";
+import { assertOperation, FOLDER_NAME, folderMovableTypes } from "./policy.js";
+import { currentPolicy } from "./context.js";
 
 /**
  * Folder support via the official CLI commands `objects folders list/create` and
@@ -79,6 +80,8 @@ export async function createFolder(options: {
   technicalName?: string;
   parentFolder?: string;
 }): Promise<Record<string, unknown>> {
+  // Fail fast on the safeguard before any tenant read (the CLI runner re-checks the actual command).
+  assertOperation(currentPolicy(), "write", options.spaceId);
   const name = options.businessName.trim();
   if (!name || name.length > 60) throw new Error("business_name must be 1-60 characters.");
   if (options.technicalName !== undefined && !FOLDER_NAME.test(options.technicalName)) {
@@ -140,6 +143,7 @@ export async function moveObjectsToFolder(options: {
   folder?: string | null;
   objects: { technical_name: string; type?: MovableType }[];
 }): Promise<Record<string, unknown>> {
+  assertOperation(currentPolicy(), "write", options.spaceId);
   const folder = options.folder || undefined;
   if (folder !== undefined) {
     if (!FOLDER_NAME.test(folder)) throw new Error("folder must be a folder technical name (Folder_XXXXXXXX). Use list_folders or create_folder.");
