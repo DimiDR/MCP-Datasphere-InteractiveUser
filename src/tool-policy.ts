@@ -28,6 +28,7 @@ export const TOOL_SCOPES: Readonly<Record<string, Scope>> = Object.freeze({
   get_analytical_service: "read",
   query_analytical_model: "read",
   list_relational_entities: "read",
+  get_relational_metadata: "read",
   query_relational_entity: "read",
   count_relational_entity: "read",
   // Monitoring (read)

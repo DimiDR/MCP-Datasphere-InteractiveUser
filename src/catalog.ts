@@ -4,6 +4,7 @@ import { cacheKey, clearCache, getCacheStats, metadataCache } from "./cache.js";
 import { currentCacheScope, currentPolicy, currentTenant } from "./context.js";
 import { assertOperation, assertObjectName, readPrefixFilter } from "./policy.js";
 import { dspFetch } from "./http.js";
+import { validateNextLink } from "./odata.js";
 import { authStatus, getValidAccessToken, loadToken } from "./oauth.js";
 
 export { clearCache, getCacheStats };
@@ -103,19 +104,30 @@ function findKey(obj: DspJson | undefined, name: string): unknown {
   return undefined;
 }
 
-/** Parse OData V4 analytical $metadata into dimensions, measures, keys, parameters. */
+export type MetadataProperty = {
+  name: string;
+  type?: string;
+  nullable?: boolean;
+  max_length?: number;
+  precision?: number;
+  scale?: number | string;
+  default_value?: string;
+};
+
+/** Parse OData V4 analytical (and relational) $metadata into dimensions, measures, keys, parameters. */
 export function parseAnalyticalMetadata(xml: string): {
   entity_types: Array<{
     name: string;
     keys: string[];
     dimensions: Array<{ name: string; type?: string; label?: string }>;
     measures: Array<{ name: string; type?: string; label?: string }>;
-    properties: Array<{ name: string; type?: string; nullable?: boolean; max_length?: number }>;
+    properties: MetadataProperty[];
+    navigation: Array<{ name: string; type?: string }>;
   }>;
   parameters: Array<{
     entity_type: string;
     names: string[];
-    properties: Array<{ name: string; type?: string; nullable?: boolean; max_length?: number }>;
+    properties: MetadataProperty[];
   }>;
   entity_sets: Array<{ name: string; entity_type?: string }>;
 } {
@@ -176,12 +188,13 @@ export function parseAnalyticalMetadata(xml: string): {
     keys: string[];
     dimensions: Array<{ name: string; type?: string; label?: string }>;
     measures: Array<{ name: string; type?: string; label?: string }>;
-    properties: Array<{ name: string; type?: string; nullable?: boolean; max_length?: number }>;
+    properties: MetadataProperty[];
+    navigation: Array<{ name: string; type?: string }>;
   }> = [];
   const parameters: Array<{
     entity_type: string;
     names: string[];
-    properties: Array<{ name: string; type?: string; nullable?: boolean; max_length?: number }>;
+    properties: MetadataProperty[];
   }> = [];
   const entity_sets: Array<{ name: string; entity_type?: string }> = [];
 
@@ -200,11 +213,24 @@ export function parseAnalyticalMetadata(xml: string): {
       const keys = (asArray(findKey(keyNode, "PropertyRef") as DspJson) as DspJson[]).map((k) =>
         String(k["@_Name"] ?? ""),
       );
-      const properties = (asArray(findKey(et, "Property") as DspJson) as DspJson[]).map((p) => ({
-        name: String(p["@_Name"] ?? ""),
-        type: p["@_Type"] ? String(p["@_Type"]) : undefined,
-        nullable: p["@_Nullable"] === undefined ? undefined : p["@_Nullable"] !== "false",
-        max_length: p["@_MaxLength"] ? Number(p["@_MaxLength"]) : undefined,
+      const properties = (asArray(findKey(et, "Property") as DspJson) as DspJson[]).map((p) => {
+        const prop: MetadataProperty = {
+          name: String(p["@_Name"] ?? ""),
+          type: p["@_Type"] ? String(p["@_Type"]) : undefined,
+          nullable: p["@_Nullable"] === undefined ? undefined : p["@_Nullable"] !== "false",
+          max_length: p["@_MaxLength"] ? Number(p["@_MaxLength"]) : undefined,
+        };
+        if (p["@_Precision"] !== undefined) prop.precision = Number(p["@_Precision"]);
+        if (p["@_Scale"] !== undefined) {
+          const scale = String(p["@_Scale"]);
+          prop.scale = /^\d+$/.test(scale) ? Number(scale) : scale;
+        }
+        if (p["@_DefaultValue"] !== undefined) prop.default_value = String(p["@_DefaultValue"]);
+        return prop;
+      });
+      const navigation = (asArray(findKey(et, "NavigationProperty") as DspJson) as DspJson[]).map((n) => ({
+        name: String(n["@_Name"] ?? ""),
+        type: n["@_Type"] ? String(n["@_Type"]).replace(/^Collection\((.*)\)$/, "$1").split(".").pop() : undefined,
       }));
 
       if (/Parameters$/i.test(name) && keys.length > 0) {
@@ -222,7 +248,7 @@ export function parseAnalyticalMetadata(xml: string): {
         }
       }
 
-      entity_types.push({ name, keys, dimensions, measures, properties });
+      entity_types.push({ name, keys, dimensions, measures, properties, navigation });
     }
   }
 
@@ -319,13 +345,43 @@ export async function getAssetDetails(spaceId: string, assetId: string): Promise
   );
 }
 
+const CATALOG_ASSETS_PATH = "/api/v1/datasphere/consumption/catalog/assets";
+export const CATALOG_PAGE_SIZE = 500;
+export const CATALOG_MAX_PAGES = 10;
+
+/**
+ * All catalog assets for client-side search: pages of 500 via @odata.nextLink (validated: same origin as the
+ * tenant, path below the catalog API) or $skip, at most 10 pages / 5000 assets (`truncated` when cut off).
+ */
+async function fetchAllCatalogAssets(): Promise<{ value: unknown[]; truncated: boolean; pages: number }> {
+  const tenantBase = currentTenant().tenantUrl.replace(/\/$/, "");
+  const catalogPrefix = new URL(`${tenantBase}/api/v1/datasphere/consumption/catalog/`).pathname;
+  const value: unknown[] = [];
+  let next: string | undefined = buildUrl(CATALOG_ASSETS_PATH, { $top: CATALOG_PAGE_SIZE, $skip: 0 });
+  let pages = 0;
+  while (next && pages < CATALOG_MAX_PAGES) {
+    const requestUrl: string = next;
+    const page = await dspGetJson(requestUrl);
+    pages++;
+    const rows = Array.isArray(page.value) ? page.value : [];
+    value.push(...rows);
+    const link = page["@odata.nextLink"];
+    if (typeof link === "string" && link) {
+      next = validateNextLink(link, requestUrl, catalogPrefix).toString();
+    } else if (rows.length >= CATALOG_PAGE_SIZE) {
+      next = buildUrl(CATALOG_ASSETS_PATH, { $top: CATALOG_PAGE_SIZE, $skip: pages * CATALOG_PAGE_SIZE });
+    } else {
+      next = undefined;
+    }
+  }
+  return { value, truncated: Boolean(next), pages };
+}
+
 /** Client-side catalog search (consumption search endpoint is often 404). */
 export async function searchCatalog(query: string, top = 50): Promise<DspJson> {
   assertOperation(currentPolicy(), "read");
   const key = cacheKey(currentCacheScope(), ["catalog", "assets", "all"]);
-  const { value: data, cache_hit } = await metadataCache.getOrFetch(key, () =>
-    dspGetJson("/api/v1/datasphere/consumption/catalog/assets", { $top: 500, $skip: 0 }),
-  );
+  const { value: data, cache_hit } = await metadataCache.getOrFetch(key, fetchAllCatalogAssets);
   const assets = filterAssets(currentPolicy(), data.value);
   const terms = query
     .replace(/^SCOPE:\S+\s*/i, "")
@@ -338,13 +394,18 @@ export async function searchCatalog(query: string, top = 50): Promise<DspJson> {
       .join(" ");
     return terms.every((t) => hay.includes(t));
   });
+  const truncated = Boolean((data as { truncated?: boolean }).truncated);
   return {
     query,
     search_mode: "client_side_filter",
     catalog_cache_hit: cache_hit,
     count: matched.length,
     value: matched.slice(0, top),
-    note: "Filtered locally from catalog/assets (search endpoint often unavailable).",
+    scanned_assets: Array.isArray(data.value) ? data.value.length : 0,
+    truncated,
+    note: truncated
+      ? `Filtered locally from the first ${CATALOG_MAX_PAGES * CATALOG_PAGE_SIZE} catalog assets (safety limit reached; results may be incomplete - narrow with get_space_assets / list_catalog_assets filter).`
+      : "Filtered locally from catalog/assets (search endpoint often unavailable).",
   };
 }
 
@@ -359,6 +420,22 @@ export async function getAnalyticalMetadata(
   const key = cacheKey(currentCacheScope(), ["analytical", "metadata", spaceId, assetId]);
   const { value } = await metadataCache.getOrFetch(key, async () => {
     const servicePath = `/api/v1/datasphere/consumption/analytical/${encodeURIComponent(spaceId)}/${encodeURIComponent(assetId)}`;
+    const meta = await dspGetText(`${servicePath}/$metadata`);
+    return parseAnalyticalMetadata(meta.text);
+  });
+  return value;
+}
+
+/** Parsed $metadata of a relational consumption asset (cached like the analytical metadata). */
+export async function getRelationalMetadata(
+  spaceId: string,
+  assetId: string,
+): Promise<ParsedAnalyticalMetadata> {
+  assertOperation(currentPolicy(), "read");
+  assertObjectName(currentPolicy(), assetId, "read");
+  const key = cacheKey(currentCacheScope(), ["relational", "metadata", spaceId, assetId]);
+  const { value } = await metadataCache.getOrFetch(key, async () => {
+    const servicePath = `/api/v1/datasphere/consumption/relational/${encodeURIComponent(spaceId)}/${encodeURIComponent(assetId)}`;
     const meta = await dspGetText(`${servicePath}/$metadata`);
     return parseAnalyticalMetadata(meta.text);
   });

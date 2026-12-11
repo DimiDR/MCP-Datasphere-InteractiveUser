@@ -19,6 +19,7 @@ import {
 import {
   countRelationalEntity,
   getAnalyticalFields,
+  getRelationalMetadataForEntity,
   getAnalyticalServiceDocument,
   listRelationalEntities,
   queryAnalyticalModel,
@@ -139,12 +140,16 @@ export function allToolNames(): string[] {
 }
 
 function registerTools(server: McpServer): void {
-  const parametersSchema = z
-    .record(z.string())
+  const parameterValues = z.record(z.union([z.string(), z.number(), z.boolean()]));
+  const parametersSchema = parameterValues
     .optional()
     .describe(
-      "Input parameters for parameterized analytical models. Keys must match $metadata (use get_analytical_model).",
+      "Input parameters for parameterized analytical models. Keys must match $metadata (use get_analytical_fields). Values are typed from $metadata: Edm.String is quoted, numeric/Boolean/Date/DateTimeOffset/TimeOfDay/Guid are unquoted; all values are URL-encoded (pass the plain value, no quotes).",
     );
+  const nextLinkSchema = z
+    .string()
+    .optional()
+    .describe("Continue paging: the next_link (@odata.nextLink) from the previous result of this tool for the same space/asset. Must point to the same tenant and asset; other query options must then be omitted.");
 
   // ── Auth ──────────────────────────────────────────────────────────────────
 
@@ -374,7 +379,7 @@ function registerTools(server: McpServer): void {
 
   server.tool(
     "search_catalog",
-    "Search catalog assets by terms (client-side filter over catalog/assets).",
+    "Search catalog assets by terms (client-side filter over catalog/assets, paged up to 5000 assets; truncated=true if the safety limit was reached).",
     {
       query: z.string().describe("Search terms matched against name, id, description, space."),
       top: z.number().int().min(1).max(200).optional(),
@@ -446,7 +451,7 @@ function registerTools(server: McpServer): void {
 
   server.tool(
     "query_analytical_model",
-    "Query analytical consumption data. IMPORTANT WORKFLOW: (1) Call get_analytical_fields first to get valid measure/dimension names. (2) Always pass $select with only the fields you need (e.g. 'VENDOR,_VENDOR,NETPRICE,ORDER_QUAN') - omitting $select auto-selects all measures+dimensions from metadata. (3) Use $orderby on a measure to rank (e.g. 'NETPRICE desc'). (4) Use 'parameters' for required input params like CALYEAR and PURCH_ORG. NOTE on aggregation: when 'apply' is set, 'select' is ignored server-side - the response columns are exactly the groupby dimensions plus the aggregate alias names you define inside 'apply' (e.g. apply='groupby((VENDOR),aggregate(NETPRICE with sum as TOTAL_NETPRICE))' returns rows shaped {VENDOR, TOTAL_NETPRICE}); do not also pass 'select', and use the alias name (not the raw measure name) in 'orderby' when ranking on an aggregate. NOTE on errors: a 400 'Unable to process parameter X: Invalid value' means the asset itself rejects that parameter value (often an authorization-restricted or fixed BW/HANA variable) - retrying with a different value on the SAME asset will not help; try a different asset_id in the space instead.",
+    "Query analytical consumption data. IMPORTANT WORKFLOW: (1) Call get_analytical_fields first to get valid measure/dimension names. (2) Always pass $select with only the fields you need (e.g. 'VENDOR,_VENDOR,NETPRICE,ORDER_QUAN') - omitting $select auto-selects all measures+dimensions from metadata. (3) Use $orderby on a measure to rank (e.g. 'NETPRICE desc'). (4) Use 'parameters' for required input params like CALYEAR and PURCH_ORG (typed from $metadata and URL-encoded). (5) Page with next_link from the result. NOTE on aggregation: analytic models aggregate automatically over the dimensions and measures in $select - this is the recommended way. $apply may not be supported for analytic models (it is documented for the relational consumption API); if it is used, 'select' is ignored server-side - the response columns are exactly the groupby dimensions plus the aggregate alias names you define inside 'apply' (e.g. apply='groupby((VENDOR),aggregate(NETPRICE with sum as TOTAL_NETPRICE))' returns rows shaped {VENDOR, TOTAL_NETPRICE}); do not also pass 'select', and use the alias name (not the raw measure name) in 'orderby' when ranking on an aggregate. NOTE on errors: a 400 'Unable to process parameter X: Invalid value' means the asset itself rejects that parameter value (often an authorization-restricted or fixed BW/HANA variable) - retrying with a different value on the SAME asset will not help; try a different asset_id in the space instead.",
     {
       space_id: z.string().optional(),
       asset_id: z.string().optional(),
@@ -457,13 +462,17 @@ function registerTools(server: McpServer): void {
       parameters: parametersSchema,
       select: z.string().optional(),
       filter: z.string().optional(),
-      apply: z.string().optional(),
+      apply: z
+        .string()
+        .optional()
+        .describe("$apply. May not be supported for analytic models (SAP KBA 3746273 documents $apply for the relational consumption API); analytic models aggregate via $select (dimensions + measures). Prefer select; use apply only if the asset accepts it."),
       orderby: z.string().optional(),
       top: z.number().int().min(1).max(10000).optional(),
       skip: z.number().int().min(0).optional(),
       count: z.boolean().optional(),
+      next_link: nextLinkSchema,
     },
-    async ({ space_id, asset_id, entity_set, parameters, select, filter, apply, orderby, top, skip, count }) => {
+    async ({ space_id, asset_id, entity_set, parameters, select, filter, apply, orderby, top, skip, count, next_link }) => {
       try {
         return text(
           await queryAnalyticalModel({
@@ -478,6 +487,7 @@ function registerTools(server: McpServer): void {
             top: top ?? 5,
             skip,
             count,
+            nextLink: next_link,
           }),
         );
       } catch (e) {
@@ -506,32 +516,57 @@ function registerTools(server: McpServer): void {
   );
 
   server.tool(
-    "query_relational_entity",
-    "Query row-level data from a relational consumption entity.",
+    "get_relational_metadata",
+    "Columns (name, type, nullable, max_length/precision/scale), keys and input parameters (name, type, default, mandatory) of a relational consumption entity from its $metadata. Call before query_relational_entity to get valid $select/$filter fields and the parameters a parameterized view needs.",
     {
       space_id: z.string().optional(),
       asset_id: z.string().optional(),
-      entity_name: z.string().describe("Entity set name from list_relational_entities."),
+      entity_name: z.string().optional().describe("Entity set name from list_relational_entities (default: asset_id)."),
+    },
+    async ({ space_id, asset_id, entity_name }) => {
+      try {
+        return text(await getRelationalMetadataForEntity({ spaceId: space_id, assetId: asset_id, entityName: entity_name }));
+      } catch (e) {
+        return err(e);
+      }
+    },
+  );
+
+  server.tool(
+    "query_relational_entity",
+    "Query row-level data from a relational consumption entity. Use get_relational_metadata for columns and input parameters. Parameterized views: pass 'parameters' (typed from $metadata, URL-encoded; path Entity(P=...)/Set). Aggregation: 'apply' ($apply, e.g. groupby((REGION),aggregate(AMOUNT with sum as AMOUNT))). Paging: pass next_link from the previous result (other query options must then be omitted).",
+    {
+      space_id: z.string().optional(),
+      asset_id: z.string().optional(),
+      entity_name: z.string().optional().describe("Entity set name from list_relational_entities. Required unless next_link is given."),
+      parameters: parameterValues
+        .optional()
+        .describe("Input parameters of a parameterized view (names from get_relational_metadata). Pass plain values, no quotes."),
       select: z.string().optional(),
       filter: z.string().optional(),
+      apply: z.string().optional().describe("$apply, e.g. groupby((A),aggregate(B with sum as B))."),
       orderby: z.string().optional(),
       top: z.number().int().min(1).max(50000).optional(),
       skip: z.number().int().min(0).optional(),
       count: z.boolean().optional(),
+      next_link: nextLinkSchema,
     },
-    async ({ space_id, asset_id, entity_name, select, filter, orderby, top, skip, count }) => {
+    async ({ space_id, asset_id, entity_name, parameters, select, filter, apply, orderby, top, skip, count, next_link }) => {
       try {
         return text(
           await queryRelationalEntity({
             spaceId: space_id,
             assetId: asset_id,
             entityName: entity_name,
+            parameters,
             select,
             filter,
+            apply,
             orderby,
             top,
             skip,
             count,
+            nextLink: next_link,
           }),
         );
       } catch (e) {

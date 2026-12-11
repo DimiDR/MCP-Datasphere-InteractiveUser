@@ -4,8 +4,16 @@ import { analyticalDataUrlFor } from "./tenants.js";
 import {
   fetchAnalyticalService,
   getAnalyticalMetadata,
+  getRelationalMetadata,
+  type ParsedAnalyticalMetadata,
 } from "./catalog.js";
-import { buildParameterizedEntityPath, requireSpaceAsset } from "./odata.js";
+import {
+  absoluteNextLink,
+  buildParameterizedEntityPath,
+  requireSpaceAsset,
+  validateNextLink,
+  type ParameterValue,
+} from "./odata.js";
 import { cacheKey, getCacheStats, metadataCache, queryCache } from "./cache.js";
 import { dspFetch } from "./http.js";
 import { getValidAccessToken } from "./oauth.js";
@@ -19,16 +27,19 @@ export type QueryResult = {
   rows: unknown[];
   count?: number;
   entity_set?: string;
+  /** Absolute @odata.nextLink; pass it as next_link to fetch the next page. */
+  next_link?: string;
+  /** @odata.context of the response. */
+  context?: string;
   cache_hit?: boolean;
   auto_select_used?: boolean;
-  raw?: unknown;
 };
 
 type QueryOptions = {
   spaceId?: string;
   assetId?: string;
   entitySet?: string;
-  parameters?: Record<string, string>;
+  parameters?: Record<string, ParameterValue>;
   select?: string;
   filter?: string;
   apply?: string;
@@ -36,12 +47,39 @@ type QueryOptions = {
   top?: number;
   skip?: number;
   count?: boolean;
+  nextLink?: string;
 };
+
+/** Parameter definition of a parameterized entity set from $metadata (OData V4 `XParameters` entity type). */
+function parameterDefinition(meta: ParsedAnalyticalMetadata, entitySetName?: string) {
+  const set = entitySetName ? meta.entity_sets.find((es) => es.name === entitySetName) : undefined;
+  const byType = set ? meta.parameters.find((p) => p.entity_type === set.entity_type) : undefined;
+  return byType ?? (entitySetName ? undefined : meta.parameters[0]);
+}
+
+/** Check parameter names against $metadata and return the EDM type per parameter. */
+function checkParameters(
+  params: Record<string, ParameterValue>,
+  def: ReturnType<typeof parameterDefinition>,
+): Record<string, string | undefined> {
+  if (!def) return {};
+  const allowed = new Set(def.names);
+  const missing = def.names.filter((name) => !(name in params));
+  if (missing.length > 0) {
+    throw new Error(`Missing required parameters: ${missing.join(", ")}. Expected: ${def.names.join(", ")}.`);
+  }
+  for (const key of Object.keys(params)) {
+    if (!allowed.has(key)) {
+      throw new Error(`Unknown parameter '${key}'. Expected one of: ${def.names.join(", ")}.`);
+    }
+  }
+  return Object.fromEntries(def.properties.map((p) => [p.name, p.type]));
+}
 
 export async function resolveAnalyticalEntitySet(
   spaceId: string,
   assetId: string,
-  options?: { entitySet?: string; parameters?: Record<string, string> },
+  options?: { entitySet?: string; parameters?: Record<string, ParameterValue> },
 ): Promise<string> {
   if (options?.entitySet?.trim()) {
     return options.entitySet.trim();
@@ -52,32 +90,18 @@ export async function resolveAnalyticalEntitySet(
   }
 
   const meta = await getAnalyticalMetadata(spaceId, assetId);
-  const setName = meta.entity_sets[0]?.name;
+  // The parameterized entity set is the one whose type is the XParameters entity type.
+  const def = parameterDefinition(meta);
+  const setName = (def && meta.entity_sets.find((es) => es.entity_type === def.entity_type)?.name) ?? meta.entity_sets[0]?.name;
   if (!setName) {
     throw new Error(
       `Asset '${assetId}' requires parameters but no entity set was found in $metadata. Pass entity_set explicitly.`,
     );
   }
-
-  const paramDef = meta.parameters[0];
-  if (paramDef) {
-    const allowed = new Set(paramDef.names);
-    const missing = paramDef.names.filter((name) => !(name in params));
-    if (missing.length > 0) {
-      throw new Error(
-        `Missing required parameters: ${missing.join(", ")}. Expected: ${paramDef.names.join(", ")}.`,
-      );
-    }
-    for (const key of Object.keys(params)) {
-      if (!allowed.has(key)) {
-        throw new Error(
-          `Unknown parameter '${key}'. Expected one of: ${paramDef.names.join(", ")}.`,
-        );
-      }
-    }
-  }
-
-  return buildParameterizedEntityPath(setName, params);
+  const types = checkParameters(params, def);
+  const paramType = def ? meta.entity_types.find((et) => et.name === def.entity_type) : undefined;
+  const navigation = paramType?.navigation.find((n) => n.name === "Set")?.name ?? paramType?.navigation[0]?.name ?? "Set";
+  return buildParameterizedEntityPath(setName, params, types, navigation);
 }
 
 /**
@@ -137,15 +161,19 @@ async function runODataQuery(url: URL): Promise<QueryResult> {
       throw new Error(enrichODataError(res.status, url.toString(), text));
     }
 
+    // Rows once, plus the structured OData control information (no second raw copy of `value`).
     const rows = Array.isArray(json.value) ? json.value : [];
-    return {
+    const result: QueryResult = {
       url: url.toString(),
       status: res.status,
       row_count: rows.length,
       count: json["@odata.count"],
       rows,
-      raw: json,
     };
+    const next = absoluteNextLink(json["@odata.nextLink"], url.toString());
+    if (next) result.next_link = next;
+    if (typeof json["@odata.context"] === "string") result.context = json["@odata.context"];
+    return result;
   });
 
   return { ...value, cache_hit };
@@ -201,6 +229,15 @@ async function buildAutoSelect(spaceId: string, assetId: string): Promise<string
   }
 }
 
+/** Query options that are already contained in an @odata.nextLink. */
+function assertNoQueryOptionsWithNextLink(options: Record<string, unknown>): void {
+  const given = Object.entries(options).filter(([, v]) => v !== undefined && v !== null && v !== "" &&
+    !(typeof v === "object" && Object.keys(v as object).length === 0));
+  if (given.length) {
+    throw new Error(`next_link already contains all query options; do not combine it with ${given.map(([k]) => k).join(", ")}.`);
+  }
+}
+
 export async function queryAnalyticalModel(options?: QueryOptions): Promise<QueryResult> {
   assertOperation(currentPolicy(), "read");
   const { spaceId, assetId } = requireSpaceAsset(
@@ -209,6 +246,17 @@ export async function queryAnalyticalModel(options?: QueryOptions): Promise<Quer
     currentTenant(),
   );
   assertObjectName(currentPolicy(), assetId, "read");
+  const base = analyticalDataUrlFor(currentTenant(), spaceId, assetId);
+
+  if (options?.nextLink) {
+    assertNoQueryOptionsWithNextLink({
+      entity_set: options.entitySet, parameters: options.parameters, select: options.select, filter: options.filter,
+      apply: options.apply, orderby: options.orderby, skip: options.skip, count: options.count,
+    });
+    const url = validateNextLink(options.nextLink, `${base}/`, new URL(`${base}/`).pathname);
+    return runODataQuery(url);
+  }
+
   const entitySet = await resolveAnalyticalEntitySet(spaceId, assetId, {
     entitySet: options?.entitySet,
     parameters: options?.parameters,
@@ -222,7 +270,6 @@ export async function queryAnalyticalModel(options?: QueryOptions): Promise<Quer
     selectToUse = await buildAutoSelect(spaceId, assetId);
   }
 
-  const base = analyticalDataUrlFor(currentTenant(), spaceId, assetId);
   const url = new URL(`${base}/${entitySet}`);
   if (!url.href.startsWith(`${base}/`)) throw new Error("Safeguard: entity_set must stay inside the selected asset.");
   url.searchParams.set("$top", String(top));
@@ -336,16 +383,95 @@ export async function listRelationalEntities(options?: {
   };
 }
 
+function relationalServiceRoot(spaceId: string, assetId: string): string {
+  return `${currentTenant().tenantUrl.replace(/\/$/, "")}/api/v1/datasphere/consumption/relational/${encodeURIComponent(spaceId)}/${encodeURIComponent(assetId)}/`;
+}
+
+const ENTITY_NAME = /^[A-Za-z_][A-Za-z0-9_.]*$/;
+
+/** Columns, keys and input parameters of one relational entity set from parsed $metadata. */
+export function describeRelationalEntity(meta: ParsedAnalyticalMetadata, entityName: string) {
+  const set = meta.entity_sets.find((es) => es.name === entityName);
+  if (!set) {
+    const names = meta.entity_sets.map((es) => es.name).slice(0, 50);
+    throw new Error(`Entity set '${entityName}' not found in $metadata. Available: ${names.join(", ") || "(none)"}.`);
+  }
+  const setType = meta.entity_types.find((et) => et.name === set.entity_type);
+  const paramDef = meta.parameters.find((p) => p.entity_type === set.entity_type);
+  // Parameterized views: the set's type holds the parameters (keys); rows come via the navigation (usually "Set").
+  const nav = paramDef ? (setType?.navigation.find((n) => n.name === "Set") ?? setType?.navigation[0]) : undefined;
+  const rowType = nav ? meta.entity_types.find((et) => et.name === nav.type) : setType;
+  const column = (p: ParsedAnalyticalMetadata["entity_types"][number]["properties"][number]) => ({
+    name: p.name,
+    type: p.type,
+    nullable: p.nullable,
+    max_length: p.max_length,
+    precision: p.precision,
+    scale: p.scale,
+  });
+  const parameters = (paramDef?.properties ?? [])
+    .filter((p) => paramDef!.names.includes(p.name))
+    .map((p) => ({
+      name: p.name,
+      type: p.type,
+      nullable: p.nullable,
+      max_length: p.max_length,
+      precision: p.precision,
+      scale: p.scale,
+      default_value: p.default_value,
+      // Parameters are key segments of the entity path: without a default they must always be passed.
+      mandatory: p.default_value === undefined,
+    }));
+  return {
+    entity_name: entityName,
+    entity_type: rowType?.name ?? set.entity_type,
+    columns: (rowType?.properties ?? []).map(column),
+    keys: rowType?.keys ?? [],
+    parameters,
+    parameter_entity_type: paramDef?.entity_type,
+    navigation: nav?.name,
+    query_path: paramDef
+      ? `${entityName}(${paramDef.names.map((n) => `${n}=...`).join(",")})/${nav?.name ?? "Set"}`
+      : entityName,
+  };
+}
+
+/** Relational $metadata of one entity: columns (type, nullable, length/precision/scale), keys, input parameters. */
+export async function getRelationalMetadataForEntity(options: {
+  spaceId?: string;
+  assetId?: string;
+  entityName?: string;
+}): Promise<DspJson> {
+  assertOperation(currentPolicy(), "read");
+  const { spaceId, assetId } = requireSpaceAsset(options.spaceId, options.assetId, currentTenant());
+  assertObjectName(currentPolicy(), assetId, "read");
+  const entityName = options.entityName?.trim() || assetId;
+  if (!ENTITY_NAME.test(entityName)) {
+    throw new Error("Safeguard: invalid entity_name; use an entity set from list_relational_entities.");
+  }
+  const meta = await getRelationalMetadata(spaceId, assetId);
+  return {
+    space_id: spaceId,
+    asset_id: assetId,
+    ...describeRelationalEntity(meta, entityName),
+    entity_sets: meta.entity_sets.map((es) => es.name),
+    note: "Pass 'parameters' with these names to query_relational_entity (typed from $metadata, URL-encoded).",
+  };
+}
+
 export async function queryRelationalEntity(options: {
   spaceId?: string;
   assetId?: string;
-  entityName: string;
+  entityName?: string;
+  parameters?: Record<string, ParameterValue>;
   select?: string;
   filter?: string;
+  apply?: string;
   orderby?: string;
   top?: number;
   skip?: number;
   count?: boolean;
+  nextLink?: string;
 }): Promise<QueryResult> {
   assertOperation(currentPolicy(), "read");
   const { spaceId, assetId } = requireSpaceAsset(
@@ -354,19 +480,48 @@ export async function queryRelationalEntity(options: {
     currentTenant(),
   );
   assertObjectName(currentPolicy(), assetId, "read");
-  const base = `${currentTenant().tenantUrl.replace(/\/$/, "")}/api/v1/datasphere/consumption/relational/${encodeURIComponent(spaceId)}/${encodeURIComponent(assetId)}/${encodeURIComponent(options.entityName)}`;
-  const url = new URL(base);
-  const serviceRoot = base.slice(0, base.lastIndexOf("/") + 1);
-  if (!url.href.startsWith(serviceRoot)) throw new Error("Safeguard: entity_name must stay inside the selected asset.");
+  const serviceRoot = relationalServiceRoot(spaceId, assetId);
+
+  if (options.nextLink) {
+    assertNoQueryOptionsWithNextLink({
+      parameters: options.parameters, select: options.select, filter: options.filter, apply: options.apply,
+      orderby: options.orderby, top: options.top, skip: options.skip, count: options.count,
+    });
+    // Relative links resolve against the asset's service root; the result must stay below it.
+    const url = validateNextLink(options.nextLink, serviceRoot, new URL(serviceRoot).pathname);
+    const result = await runODataQuery(url);
+    return options.entityName ? { ...result, entity_set: options.entityName } : result;
+  }
+
+  const entityName = options.entityName ?? "";
+  if (!entityName) throw new Error("entity_name is required (or pass next_link from a previous result).");
+  let entityPath = encodeURIComponent(entityName);
+  if (options.parameters && Object.keys(options.parameters).length > 0) {
+    if (!ENTITY_NAME.test(entityName)) {
+      throw new Error("Safeguard: invalid entity_name; use an entity set from list_relational_entities.");
+    }
+    const meta = await getRelationalMetadata(spaceId, assetId);
+    const info = describeRelationalEntity(meta, entityName);
+    if (!info.parameter_entity_type) {
+      throw new Error(`Entity '${entityName}' has no input parameters in $metadata; omit 'parameters'.`);
+    }
+    const types = checkParameters(options.parameters, parameterDefinition(meta, entityName));
+    entityPath = buildParameterizedEntityPath(entityName, options.parameters, types, info.navigation ?? "Set");
+  }
+  const url = new URL(`${serviceRoot}${entityPath}`);
+  if (!url.href.startsWith(serviceRoot) || url.href === serviceRoot) {
+    throw new Error("Safeguard: entity_name must stay inside the selected asset.");
+  }
   url.searchParams.set("$top", String(options.top ?? 100));
   if (options.skip != null) url.searchParams.set("$skip", String(options.skip));
   if (options.select) url.searchParams.set("$select", options.select);
   if (options.filter) url.searchParams.set("$filter", options.filter);
+  if (options.apply) url.searchParams.set("$apply", options.apply);
   if (options.orderby) url.searchParams.set("$orderby", options.orderby);
   if (options.count) url.searchParams.set("$count", "true");
 
   const result = await runODataQuery(url);
-  return { ...result, entity_set: options.entityName };
+  return { ...result, entity_set: entityName };
 }
 
 /** Fresh server-side count; never download rows or substitute a page length for a missing count. */
