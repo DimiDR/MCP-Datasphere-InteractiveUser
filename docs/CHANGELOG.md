@@ -5,6 +5,54 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 [Semantic Versioning](https://semver.org/). Entries before 1.4.0 were reconstructed from the Git history;
 the package version stayed at 1.3.0 during that period, so they are grouped by date.
 
+## [2.1.0] - 2026-12-11
+
+Behebung der Audit-Befunde zu CLI-Wrapper, Allowlist und OData. 55 Tools.
+
+### Hinzugefügt
+- **Neues Tool `get_relational_metadata`**: Spalten (Name, Typ, Nullable, MaxLength/Precision/Scale), Keys und
+  Eingabeparameter (Name, Typ, Default, Pflicht) einer relationalen Consumption-Entität aus `$metadata`. Scope `read`,
+  gleiche Lese-Safeguards (Präfixe, `DSP_ALLOW_READ`) wie `query_relational_entity`.
+- `query_relational_entity`: optionale `parameters` (typisiert, URL-kodiert, Pfad `Entity(P=...)/Set`), `apply` (`$apply`)
+  und `next_link` (Paging über `@odata.nextLink`); `entity_name` ist bei `next_link` optional.
+- `query_analytical_model`: optionales `next_link`.
+- `datasphere_cli_run`: Objekttypen `logical-tables` und `packages` (gleiche Policy wie die übrigen Typen) sowie
+  `--delete-anyway` (Discovery: `deleteAnyway`) für `delete`, nur wirksam mit `DSP_ALLOW_DELETE=true`.
+- CLI-Suche unter Linux/macOS: `datasphere` im `PATH` (Symlink wird zu `terminal.js` aufgelöst), `$NPM_CONFIG_PREFIX`,
+  `/usr/local/lib/node_modules`, `/usr/lib/node_modules`, `/opt/homebrew/lib/node_modules`,
+  `~/.npm-global/lib/node_modules`, `npm root -g`. `DSP_CLI_PATH` ist in `docs/Betrieb-Mehrbenutzer.md` beschrieben.
+
+### Geändert
+- **Breaking (Ausgabeformat):** OData-Abfragen liefern die Zeilen nur noch einmal in `rows` plus `count`, `next_link`
+  (absolut) und `context`; die vollständige Kopie `raw` entfällt.
+- Analytische und relationale Parameter werden anhand von `$metadata` typisiert (SAP KBA 3435969): `Edm.String` und
+  unbekannte Typen als `'...'` (einfache Anführungszeichen verdoppelt), Zahlen, `Edm.Boolean`, `Edm.Date`,
+  `Edm.DateTimeOffset`, `Edm.TimeOfDay`, `Edm.Guid` unquotiert und validiert. Parameternamen und Werte werden URL-kodiert.
+  Parameterwerte dürfen jetzt auch Zahlen und Booleans sein.
+- Die parametrisierte Entity-Set wird über den `...Parameters`-Typ gefunden statt über das erste Entity-Set.
+- `search_catalog` liest den Katalog seitenweise (`$skip`/`@odata.nextLink`) bis maximal 10 Seiten / 5000 Assets und
+  meldet `truncated: true`, wenn das Limit erreicht ist (vorher nur die ersten 500 Assets).
+- Beschreibung von `query_analytical_model.apply`: `$apply` wird für Analytic Models möglicherweise nicht unterstützt
+  (SAP KBA 3746273 dokumentiert es für die relationale API); Aggregation dort über `$select` (Dimensionen + Kennzahlen).
+- Beschreibung von `datasphere_cli_run` nennt alle erlaubten Befehle inkl. `spaces connections list/get/validate/create/edit`.
+- Nach CLI-Schreibbefehlen wird über HTTP bzw. bei mehreren Tenants nur noch der Cache des betroffenen Tenants (alle
+  Benutzer dieses Tenants) geleert statt des gesamten Caches; stdio mit einem Tenant leert weiterhin alles.
+
+### Security / Safeguards
+- `next_link` (relational, analytisch) und `@odata.nextLink` im Katalog werden streng geprüft (SSRF-Schutz): gleiche
+  Origin (Protokoll, Host, Port) wie die Tenant-URL des Requests, keine User-Info, kein Fragment, Pfad unterhalb des
+  Consumption-Pfads desselben Space/Assets; relative Links werden vorher aufgelöst. Andere Query-Optionen zusammen mit
+  `next_link` werden abgelehnt.
+- Typisierte Parameterwerte werden validiert, so dass sie das Pfadsegment nicht verlassen können (z. B. `1)/Other`).
+
+### Fixed
+- `redact()` im CLI-Wrapper: Escape-Fehler (`[^"'\s]` bedeutete „nicht Backslash und nicht s“) ließ Token ab dem
+  Buchstaben `s` stehen; JSON-Formen wie `"refresh_token":"..."` wurden gar nicht maskiert. Jetzt für `key=value`,
+  `key: value`, `"key":"value"`, `'key':'value'` (access_token, refresh_token, id_token, client_secret, password;
+  ohne Groß-/Kleinschreibung), `Bearer`/`Basic`-Credentials und JWTs.
+- Cache: Ein laufender Fetch konnte nach einem Präfix-Löschen (Logout, Tenant-Invalidierung) den geleerten Bereich
+  wieder befüllen.
+
 ## [2.0.0] - 2026-12-11
 
 Multi-user and multi-tenant server (plan phases 0, 1, 2, 3, 5 of `docs/Mehrbenutzer-Umbauplan.md`).

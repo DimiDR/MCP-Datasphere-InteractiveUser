@@ -105,6 +105,28 @@ Background and live test: [docs/Ordner-Analyse-2026-12-10.md](docs/Ordner-Analys
 - The CLI sometimes prints "Your local CLI installation is outdated" before its JSON. The runner now
   removes such leading notice lines from `stdout` and returns them in `cli_notices`.
 
+## Consumption OData tools (55 tools in total, since 2.1.0)
+
+The server registers **55 tools**. Relational and analytical consumption:
+
+| Tool | Parameters (new in 2.1.0 in bold) | Effect |
+|------|------------|--------|
+| `get_relational_metadata` (**new**) | `space_id`, `asset_id`, optional `entity_name` | Columns (name, type, nullable, max length / precision / scale), keys and input parameters (name, type, default, mandatory) from the relational `$metadata` |
+| `query_relational_entity` | `entity_name`, `select`, `filter`, `orderby`, `top`, `skip`, `count`, **`parameters`**, **`apply`**, **`next_link`** | Rows; parameterized views as `Entity(P=...)/Set`, aggregation via `$apply` (e.g. `groupby((REGION),aggregate(AMOUNT with sum as AMOUNT))`) |
+| `query_analytical_model` | `entity_set`, `parameters`, `select`, `filter`, `apply`, `orderby`, `top`, `skip`, `count`, **`next_link`** | Aggregated analytic model data; aggregate via `$select` (dimensions + measures) — `$apply` may not be supported for analytic models (SAP KBA 3746273 documents it for the relational API) |
+| `search_catalog` | `query`, `top` | Client-side search over catalog assets, now paged up to 10 pages / 5000 assets (`truncated: true` when the limit is hit) |
+
+- **Parameters** are typed from `$metadata` (SAP KBA 3435969): `Edm.String` (and unknown types) as `'...'`
+  with doubled quotes; `Edm.Int16/Int32/Int64/Byte/SByte/Decimal/Double/Single`, `Edm.Boolean`, `Edm.Date`,
+  `Edm.DateTimeOffset`, `Edm.TimeOfDay` and `Edm.Guid` unquoted and validated. Names and values are URL-encoded,
+  so `#`, `?`, `%`, `/`, `&`, `'` and spaces cannot break the URL. Pass plain values without quotes.
+- **Results** contain `rows` once plus `count` (`@odata.count`), `next_link` (`@odata.nextLink`, absolute) and
+  `context` (`@odata.context`); the former duplicate `raw` copy was removed.
+- **`next_link`** continues paging. It must have the tenant's origin (protocol, host, port), no user info, and a path
+  below the consumption path of the same space/asset (`/api/v1/datasphere/consumption/relational/<space>/<asset>/`
+  or `.../analytical/<space>/<asset>/`); everything else is rejected before any request (SSRF protection). Do not
+  combine it with other query options.
+
 ## CLI surface: exactly two generic runner tools
 
 The runner starts the CLI with a private, MCP-owned cache home (`DSP_CLI_HOME`, default
@@ -125,7 +147,7 @@ than the installed CLI; it matters only when commands are rejected as unknown
 | Tool | Role |
 |------|------|
 | `datasphere_cli_status` | Is the CLI installed? Is this MCP logged in? |
-| `datasphere_cli_run` | Run approved object CRUD, `move-to-folder` and Space read/list commands as an argv array |
+| `datasphere_cli_run` | Run approved object CRUD (incl. `logical-tables`, `packages`; delete with `--force` / `--delete-anyway` behind `DSP_ALLOW_DELETE`), `move-to-folder`, Space read/list and `spaces connections list/get/validate/create/edit` commands as an argv array |
 
 There is **no** MCP tool per CLI command. Consumption tools (`login_interactive`, `search_catalog`, `query_*`, …) never call the CLI. `list_table_names` and `get_space_runs_in_window` use it internally for read-only enumeration.
 
@@ -355,4 +377,4 @@ Create then verify rows: [docs/CREATE_THEN_QUERY.md](docs/CREATE_THEN_QUERY.md).
 
 1. `login_interactive`
 2. `test_connection` / `search_catalog`
-3. `get_analytical_fields` → `query_analytical_model` (or relational query tools)
+3. `get_analytical_fields` → `query_analytical_model`, or `list_relational_entities` → `get_relational_metadata` → `query_relational_entity`
