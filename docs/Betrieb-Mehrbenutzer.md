@@ -26,7 +26,8 @@ Berechtigung ist immer dreistufig (wie ARC-1): **Tenant-Obergrenze** (`tenants.j
 | `POST /multi/mcp` | optional (`DSP_MULTI_ROUTE=true`): alle Tenants, Pflichtparameter `tenant`, **nur lesende Tools** (ARC-1 ADR-0006) |
 | `GET /connect`, `GET /callback` | persönlicher Datasphere-Login (nur wenn ein Tenant `per-user` ist) |
 | `GET /health` | Healthcheck ohne Anmeldung |
-| `GET /.well-known/oauth-protected-resource` | RFC-9728-Metadaten (IAS als Authorization Server), wenn OIDC und `DSP_PUBLIC_URL` gesetzt sind |
+| `GET /.well-known/oauth-protected-resource` | RFC-9728-Metadaten (Authorization Server = IAS/OIDC-Issuer, bzw. dieser Server wenn `DSP_OAUTH_FACADE=true`) |
+| `GET /.well-known/oauth-authorization-server` (Alias: `openid-configuration`), `POST /oauth/register`, `GET /oauth/authorize`, `GET /oauth/callback`, `POST /oauth/token` | OAuth-AS-Fassade mit Dynamic Client Registration (nur wenn `DSP_OAUTH_FACADE=true`) |
 
 Der Server ist **stateless**: Jeder POST bekommt einen frischen MCP-Server, keine Sessions, kein SSE-Legacy-Endpunkt. `GET`/`DELETE` auf `/mcp` liefern 405.
 
@@ -86,8 +87,18 @@ Vorlage: [`tenants.example.json`](../tenants.example.json). Pfad über `DSP_TENA
 - Gruppen anlegen und im Token ausliefern (Attribut `groups`), dann zuordnen:
   `DSP_OIDC_ROLE_MAP=DSP_MCP_VIEWER:viewer,DSP_MCP_OPERATOR:operator,DSP_MCP_DEVELOPER:developer,DSP_MCP_ADMIN:admin`.
 - Benutzer ohne zugeordnete Gruppe bekommen 403 (außer `DSP_OIDC_DEFAULT_PROFILE` ist gesetzt).
-- MCP-Clients (Claude, Cursor …) schicken das IAS-Token als `Authorization: Bearer …`. Clients mit OAuth-Unterstützung finden IAS über `/.well-known/oauth-protected-resource`.
+- MCP-Clients (Claude, Cursor …) schicken das IAS-Token als `Authorization: Bearer …`. Clients mit OAuth-Unterstützung finden den Authorization Server über `/.well-known/oauth-protected-resource`.
 - **XSUAA statt IAS:** `xs-security.json` (Scopes `read … admin`, Rollenvorlagen Viewer/Operator/Developer/Admin). Dann `DSP_OIDC_ISSUER`/`DSP_OIDC_AUDIENCE` auf die XSUAA-Instanz setzen und `DSP_OIDC_SCOPE_PREFIX=<xsappname>.` – die Scopes werden 1:1 übernommen.
+
+### 4.3b OAuth-AS-Fassade mit Dynamic Client Registration (optional)
+
+Für HTTP-MCP-Clients, die **nur die MCP-URL** kennen und keine vorab konfigurierten Client-Credentials haben (z. B. SAP Joule), kann der Server als OAuth-2.0-Authorization-Server-Fassade auftreten (`DSP_OAUTH_FACADE=true`, Standard: aus).
+
+- **Discovery:** `authorization_servers` zeigt auf `DSP_PUBLIC_URL`. Zusätzlich werden `/.well-known/oauth-authorization-server` und der Alias `/.well-known/openid-configuration` mit `authorization_endpoint` / `token_endpoint` / `registration_endpoint` unter `/oauth/*` ausgeliefert.
+- **DCR (`POST /oauth/register`):** stellt zustandslos eine signierte/gesiegelte `client_id` (`dspdcr.…`) und ggf. `client_secret` aus (RFC 7591). Redirect-URIs: standardmäßig HTTPS und Loopback; optional nur Loopback (`DSP_OAUTH_FACADE_LOOPBACK_ONLY=true`).
+- **Login-Proxy:** `/oauth/authorize` → Upstream-IdP (IAS oder XSUAA) mit eigenem PKCE; `/oauth/callback` tauscht den Upstream-Code und stellt einen kurzlebigen Einmal-Code an den MCP-Client aus; `/oauth/token` prüft PKCE und liefert das Upstream-Token (Feld wählbar über `DSP_OAUTH_FACADE_TOKEN_FIELD=access_token|id_token`). Die bestehende JWT-Prüfung in `auth/verifier.ts` bleibt unverändert.
+- **Upstream:** `DSP_OAUTH_FACADE_UPSTREAM=ias|xsuaa` (sonst Auto-Erkennung aus VCAP/`DSP_OIDC_ISSUER`). Client-ID/Secret: `DSP_OAUTH_UPSTREAM_CLIENT_ID`, `DSP_OAUTH_UPSTREAM_CLIENT_SECRET_REF` (`env:`/`file:`/`vcap:`, nie inline) bzw. aus dem Binding von `DSP_OIDC_VCAP_SERVICE` (`url`, `clientid`, `clientsecret`). Authorize-/Token-URLs und Scope haben IdP-Defaults und lassen sich überschreiben. Verschlüsselung: `DSP_OAUTH_FACADE_KEY` / `_REF`, sonst Ableitung aus `DSP_VAULT_KEY`.
+- Am Upstream-Client die Redirect-URI **`<DSP_PUBLIC_URL>/oauth/callback`** eintragen (Authorization Code + Refresh). Ohne `DSP_PUBLIC_URL`, OIDC-Verifikation, Upstream-Credentials oder Schlüssel startet der Server mit Fassade nicht (fail fast).
 
 ### 4.4 Automatisierung: API-Keys
 
@@ -155,6 +166,7 @@ Single-Flight-Refresh, Rate-Limits, CLI-Warteschlange und die Einmal-Nonces von 
 
 - [ ] `DSP_TRANSPORT=http-streamable`, `DSP_PUBLIC_URL` mit `https://`, TLS vor dem Server
 - [ ] OIDC (IAS) mit Audience **oder** API-Keys gesetzt (ohne startet HTTP nicht)
+- [ ] Optional `DSP_OAUTH_FACADE`: nur einschalten wenn MCP-Clients DCR brauchen; Upstream-Redirect `<DSP_PUBLIC_URL>/oauth/callback`, Secret-Refs und Schlüssel gesetzt
 - [ ] `DSP_OIDC_ROLE_MAP` gepflegt, kein `DSP_OIDC_DEFAULT_PROFILE` über `viewer`
 - [ ] Alle Tenants mit Schreibrecht sind `identity.mode: "per-user"` (geteilte Identität ist über HTTP ohnehin read-only)
 - [ ] `allowDelete: false` (Standard); `writeSpaces` und `writeObjectPrefixes` eng gesetzt

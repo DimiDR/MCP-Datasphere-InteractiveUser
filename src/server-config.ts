@@ -36,6 +36,11 @@ export type ServerConfig = Readonly<{
   maxBodyBytes: number;
   /** HTTP mode: server directory to which working_directory / --file-path are confined (unset = file paths disabled). */
   workspace?: string;
+  /**
+   * When true, advertise this server as the OAuth AS (DCR facade) instead of the upstream OIDC issuer.
+   * Full facade config is validated separately by setupOAuthFacade().
+   */
+  oauthFacade: boolean;
 }>;
 
 function int(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number, max: number): number {
@@ -150,6 +155,7 @@ export function parseServerConfig(env: NodeJS.ProcessEnv = process.env): ServerC
     trustProxy: int(env, "DSP_TRUST_PROXY", 0, 0, 10),
     maxBodyBytes: int(env, "DSP_HTTP_MAX_BODY_BYTES", 1_048_576, 1024, 50 * 1_048_576),
     workspace: workspaceRaw ? (isAbsolute(workspaceRaw) ? workspaceRaw : resolve(config.root, workspaceRaw)) : undefined,
+    oauthFacade: bool(env, "DSP_OAUTH_FACADE", false),
   });
 }
 

@@ -18,7 +18,9 @@ export type AuditEventName =
   | "connect_failed"
   | "consent_missing"
   | "logout"
-  | "extended_cli_command";
+  | "extended_cli_command"
+  | "oauth_facade_dcr"
+  | "oauth_facade_callback";
 
 export type AuditEvent = {
   event: AuditEventName;
