@@ -23,3 +23,6 @@ EnvFiles/
 # Multi-tenant: per-tenant token files and the local tenant registry (no secrets, but environment-specific)
 .token.*.json
 /tenants.json
+
+# Local BTP / CF deployment scratch (env-specific manifests, secrets, overrides)
+/local-btp/
