@@ -91,16 +91,43 @@ function parseRoleMap(raw: string | undefined): Record<string, ProfileName> {
   return map;
 }
 
-/** BTP: issuer and audience from a bound IAS (`identity`) service instance named in DSP_OIDC_VCAP_SERVICE. */
-function oidcFromVcap(env: NodeJS.ProcessEnv): { issuer?: string; audience?: string } {
+/** BTP: issuer/audience (and XSUAA jwks/scope defaults) from DSP_OIDC_VCAP_SERVICE. */
+function oidcFromVcap(env: NodeJS.ProcessEnv): {
+  issuer?: string;
+  audience?: string;
+  jwksUri?: string;
+  scopePrefix?: string;
+} {
   const name = env.DSP_OIDC_VCAP_SERVICE?.trim();
   if (!name) return {};
-  let services: Record<string, Array<{ name?: string; credentials?: Record<string, unknown> }>>;
+  let services: Record<string, Array<{ name?: string; label?: string; credentials?: Record<string, unknown> }>>;
   try { services = JSON.parse(env.VCAP_SERVICES || "{}"); } catch { throw new Error("VCAP_SERVICES is not valid JSON."); }
-  const creds = Object.values(services).flat().find((s) => s?.name === name)?.credentials;
-  if (!creds) throw new Error(`DSP_OIDC_VCAP_SERVICE: service '${name}' is not bound.`);
+  let hit: { name?: string; label?: string; credentials?: Record<string, unknown> } | undefined;
+  let labelKey: string | undefined;
+  for (const [label, list] of Object.entries(services)) {
+    const found = list?.find((s) => s?.name === name);
+    if (found) {
+      hit = found;
+      labelKey = found.label ?? label;
+      break;
+    }
+  }
+  if (!hit?.credentials) throw new Error(`DSP_OIDC_VCAP_SERVICE: service '${name}' is not bound.`);
   const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
-  return { issuer: str(creds.url), audience: str(creds.clientid) };
+  const url = str(hit.credentials.url)?.replace(/\/$/, "");
+  const audience = str(hit.credentials.clientid);
+  const label = (labelKey ?? "").toLowerCase();
+  const isXsuaa = label === "xsuaa" || label.includes("xsuaa");
+  if (isXsuaa && url) {
+    const xsappname = str(hit.credentials.xsappname);
+    return {
+      issuer: `${url}/oauth/token`,
+      audience,
+      jwksUri: `${url}/token_keys`,
+      scopePrefix: xsappname ? `${xsappname}.` : undefined,
+    };
+  }
+  return { issuer: url, audience };
 }
 
 function parseOidc(env: NodeJS.ProcessEnv): OidcConfig | undefined {
@@ -116,11 +143,11 @@ function parseOidc(env: NodeJS.ProcessEnv): OidcConfig | undefined {
   return Object.freeze({
     issuer: issuer.replace(/\/$/, ""),
     audience,
-    jwksUri: env.DSP_OIDC_JWKS_URI?.trim() || undefined,
+    jwksUri: env.DSP_OIDC_JWKS_URI?.trim() || fromVcap.jwksUri || undefined,
     roleClaim: env.DSP_OIDC_ROLE_CLAIM?.trim() || "groups",
     roleMap: Object.freeze(parseRoleMap(env.DSP_OIDC_ROLE_MAP)),
     scopeClaim: env.DSP_OIDC_SCOPE_CLAIM?.trim() || "scope",
-    scopePrefix: env.DSP_OIDC_SCOPE_PREFIX?.trim() || "",
+    scopePrefix: env.DSP_OIDC_SCOPE_PREFIX?.trim() || fromVcap.scopePrefix || "",
     defaultProfile: defaultProfile ? profile(defaultProfile, "DSP_OIDC_DEFAULT_PROFILE") : undefined,
     algorithms: Object.freeze((env.DSP_OIDC_ALGORITHMS?.trim() || "RS256,ES256").split(",").map((s) => s.trim()).filter(Boolean)),
     clockToleranceSeconds: int(env, "DSP_OIDC_CLOCK_TOLERANCE_SECONDS", 30, 0, 300),

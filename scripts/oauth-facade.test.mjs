@@ -221,6 +221,102 @@ test("IAS and XSUAA modes pick default authorize/token URLs and VCAP credentials
   assert.equal(getOAuthFacadeConfig().clientSecret(), "vcap-secret");
   assert.equal(getOAuthFacadeConfig().authorizeUrl, "https://vcap-ias.accounts.ondemand.com/oauth2/authorize");
   assert.equal(getOAuthFacadeConfig().upstream, "ias");
+
+  // XSUAA VCAP: authorize/token stay on <url>; OIDC issuer/jwks/scopePrefix are derived separately.
+  const xsuaaVcap = JSON.stringify({
+    xsuaa: [{
+      name: "dsp-mcp-xsuaa",
+      label: "xsuaa",
+      credentials: {
+        url: "https://tenant.authentication.eu10.hana.ondemand.com",
+        clientid: "xsuaa-client",
+        clientsecret: "xsuaa-secret",
+        xsappname: "dsp-mcp",
+      },
+    }],
+  });
+  setupOAuthFacade({
+    enabled: true,
+    publicUrl: PUBLIC,
+    oidcConfigured: true,
+    root: tmpdir(),
+    env: {
+      DSP_OAUTH_FACADE: "true",
+      DSP_ALLOW_INSECURE_PUBLIC_URL: "true",
+      DSP_OIDC_VCAP_SERVICE: "dsp-mcp-xsuaa",
+      VCAP_SERVICES: xsuaaVcap,
+      DSP_VAULT_KEY: VAULT_KEY,
+      DSP_OIDC_ISSUER: undefined,
+      DSP_OIDC_AUDIENCE: undefined,
+      DSP_OAUTH_UPSTREAM_CLIENT_ID: undefined,
+      DSP_OAUTH_UPSTREAM_CLIENT_SECRET_REF: undefined,
+      DSP_OAUTH_FACADE_UPSTREAM: undefined,
+    },
+  });
+  assert.equal(getOAuthFacadeConfig().upstream, "xsuaa");
+  assert.equal(getOAuthFacadeConfig().clientId, "xsuaa-client");
+  assert.equal(
+    getOAuthFacadeConfig().authorizeUrl,
+    "https://tenant.authentication.eu10.hana.ondemand.com/oauth/authorize",
+  );
+  assert.equal(
+    getOAuthFacadeConfig().tokenUrl,
+    "https://tenant.authentication.eu10.hana.ondemand.com/oauth/token",
+  );
+
+  // Issuer ending in /oauth/token must not double-append path segments.
+  setupOAuthFacade({
+    enabled: true,
+    publicUrl: PUBLIC,
+    oidcConfigured: true,
+    root: tmpdir(),
+    env: facadeEnv({
+      DSP_OAUTH_FACADE_UPSTREAM: "xsuaa",
+      DSP_OIDC_ISSUER: "https://tenant.authentication.eu10.hana.ondemand.com/oauth/token",
+      DSP_OAUTH_UPSTREAM_SCOPE: "",
+    }),
+  });
+  assert.equal(
+    getOAuthFacadeConfig().authorizeUrl,
+    "https://tenant.authentication.eu10.hana.ondemand.com/oauth/authorize",
+  );
+});
+
+test("XSUAA VCAP binding auto-derives OIDC issuer, jwksUri and scopePrefix", () => {
+  const xsuaaVcap = JSON.stringify({
+    xsuaa: [{
+      name: "dsp-mcp-xsuaa",
+      label: "xsuaa",
+      credentials: {
+        url: "https://tenant.authentication.eu10.hana.ondemand.com",
+        clientid: "xsuaa-client",
+        xsappname: "dsp-mcp",
+      },
+    }],
+  });
+  const cfg = parseServerConfig({
+    DSP_OIDC_VCAP_SERVICE: "dsp-mcp-xsuaa",
+    VCAP_SERVICES: xsuaaVcap,
+  });
+  assert.equal(cfg.oidc.issuer, "https://tenant.authentication.eu10.hana.ondemand.com/oauth/token");
+  assert.equal(cfg.oidc.audience, "xsuaa-client");
+  assert.equal(cfg.oidc.jwksUri, "https://tenant.authentication.eu10.hana.ondemand.com/token_keys");
+  assert.equal(cfg.oidc.scopePrefix, "dsp-mcp.");
+
+  // Explicit overrides win.
+  const overridden = parseServerConfig({
+    DSP_OIDC_VCAP_SERVICE: "dsp-mcp-xsuaa",
+    VCAP_SERVICES: xsuaaVcap,
+    DSP_OIDC_ISSUER: "https://custom.example/oauth/token",
+    DSP_OIDC_AUDIENCE: "custom-aud",
+    DSP_OIDC_JWKS_URI: "https://custom.example/keys",
+    DSP_OIDC_SCOPE_PREFIX: "custom.",
+    DSP_OIDC_ALLOW_INSECURE_ISSUER: "true",
+  });
+  assert.equal(overridden.oidc.issuer, "https://custom.example/oauth/token");
+  assert.equal(overridden.oidc.audience, "custom-aud");
+  assert.equal(overridden.oidc.jwksUri, "https://custom.example/keys");
+  assert.equal(overridden.oidc.scopePrefix, "custom.");
 });
 
 test("parseServerConfig oauthFacade flag defaults false and does not alter other defaults", () => {
@@ -448,6 +544,7 @@ test("full code flow: callback exchanges upstream code; token endpoint verifies 
     assert.equal(clientLoc.searchParams.get("state"), "s1");
     const code = clientLoc.searchParams.get("code");
     assert.ok(code);
+    assert.match(code, /^[A-Za-z0-9_-]{40,60}$/, "opaque authorization code should be short base64url");
     assert.equal(upstreamCalls.length, 1);
 
     const tokenRes = await fetch(`${base}/oauth/token`, {
@@ -499,6 +596,73 @@ test("full code flow: callback exchanges upstream code; token endpoint verifies 
     });
     assert.equal(badSecret.status, 401);
     assert.equal((await badSecret.json()).error, "invalid_client");
+  } finally {
+    globalThis.fetch = originalFetch;
+    await new Promise((r) => httpServer.close(r));
+  }
+});
+
+test("large (~12 KB) upstream token response still completes callback + token exchange", async () => {
+  const { httpServer, base } = await startApp();
+  try {
+    const redirectUri = "http://127.0.0.1:9/cb";
+    const client = await registerClient(base, redirectUri);
+    const { verifier, challenge } = pkce();
+    // Simulate a real SAP XSUAA response: long JWT access_token + refresh_token (~12 KB JSON).
+    const largeAccess = `hdr.${"A".repeat(9000)}.sig`;
+    const largeRefresh = `rt.${"B".repeat(2500)}.sig`;
+    const upstreamBody = JSON.stringify({
+      access_token: largeAccess,
+      refresh_token: largeRefresh,
+      token_type: "bearer",
+      expires_in: 43199,
+      scope: "openid uaa.user dsp-mcp.read",
+      jti: "large-token-jti",
+    });
+    assert.ok(Buffer.byteLength(upstreamBody) > 11_000, "fixture must exceed the old 8 KB seal limit");
+
+    globalThis.fetch = async (url, options = {}) => {
+      if (String(url).startsWith(`${ISSUER}/oauth2/token`) || String(url).startsWith(`${ISSUER}/oauth/token`)) {
+        return new Response(upstreamBody, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return originalFetch(url, options);
+    };
+
+    const authorize = await fetch(
+      `${base}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(client.client_id)}` +
+        `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+        `&code_challenge=${challenge}&code_challenge_method=S256&state=large`,
+      { redirect: "manual" },
+    );
+    const sealedState = new URL(authorize.headers.get("location")).searchParams.get("state");
+    const callback = await fetch(
+      `${base}/oauth/callback?code=upstream-large&state=${encodeURIComponent(sealedState)}`,
+      { redirect: "manual" },
+    );
+    assert.equal(callback.status, 302);
+    const clientLoc = new URL(callback.headers.get("location"));
+    const code = clientLoc.searchParams.get("code");
+    assert.ok(code);
+    assert.ok(code.length < 100, "opaque code must stay short even when upstream tokens are large");
+    assert.ok(!code.includes(largeAccess.slice(0, 20)), "redirect must not embed upstream tokens");
+
+    const tokenRes = await fetch(`${base}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: redirectUri,
+        client_id: client.client_id,
+        client_secret: client.client_secret,
+        code_verifier: verifier,
+      }),
+    });
+    assert.equal(tokenRes.status, 200);
+    const tokens = await tokenRes.json();
+    assert.equal(tokens.access_token, largeAccess);
+    assert.equal(tokens.refresh_token, largeRefresh);
+    assert.equal(tokens.expires_in, 43199);
   } finally {
     globalThis.fetch = originalFetch;
     await new Promise((r) => httpServer.close(r));

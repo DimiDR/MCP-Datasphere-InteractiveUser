@@ -20,7 +20,8 @@ export type AuditEventName =
   | "logout"
   | "extended_cli_command"
   | "oauth_facade_dcr"
-  | "oauth_facade_callback";
+  | "oauth_facade_callback"
+  | "oauth_facade_token";
 
 export type AuditEvent = {
   event: AuditEventName;

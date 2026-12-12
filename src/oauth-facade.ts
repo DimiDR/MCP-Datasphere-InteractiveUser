@@ -60,21 +60,25 @@ type AuthCode = {
   redirect_uri: string;
   code_challenge: string;
   exp: number;
-  n: string;
 };
 
 const CLIENT_PREFIX = "dspdcr.";
 const STATE_TTL_MS = 600_000;
 const CODE_TTL_MS = 120_000;
+/** Cap in-memory authorization codes (TTL + single-use already bound growth). */
+const MAX_AUTH_CODES = 10_000;
 const AUTH_METHODS = new Set<TokenAuthMethod>(["none", "client_secret_post", "client_secret_basic"]);
 const TOKEN_FIELDS = new Set<TokenField>(["access_token", "id_token"]);
 
 let facadeConfig: OAuthFacadeConfig | null = null;
 const usedNonces = new Map<string, number>();
+/** Short-lived opaque authorization codes → upstream token payload (never embed tokens in redirect URLs). */
+const authCodes = new Map<string, AuthCode>();
 
 export function configureOAuthFacade(config: OAuthFacadeConfig | null): void {
   facadeConfig = config;
   usedNonces.clear();
+  authCodes.clear();
 }
 
 export function oauthFacadeConfigured(): boolean {
@@ -210,6 +214,35 @@ function consumeNonce(purpose: string, nonce: string, exp: number): boolean {
   return true;
 }
 
+function pruneAuthCodes(now = Date.now()): void {
+  for (const [key, entry] of authCodes) if (entry.exp < now) authCodes.delete(key);
+}
+
+/** Issue a short opaque code; store the payload server-side (TTL 120s, single-use). */
+function issueAuthCode(payload: AuthCode): string {
+  pruneAuthCodes();
+  if (authCodes.size >= MAX_AUTH_CODES) {
+    // Evict soonest-expiring entries until under the cap (should be rare).
+    const ranked = [...authCodes.entries()].sort((a, b) => a[1].exp - b[1].exp);
+    for (const [key] of ranked) {
+      authCodes.delete(key);
+      if (authCodes.size < MAX_AUTH_CODES) break;
+    }
+  }
+  const code = randomBytes(32).toString("base64url");
+  authCodes.set(code, payload);
+  return code;
+}
+
+/** Take (delete) a one-time opaque authorization code. */
+function takeAuthCode(code: string): AuthCode | null {
+  pruneAuthCodes();
+  const payload = authCodes.get(code);
+  if (!payload) return null;
+  authCodes.delete(code);
+  return payload.exp > Date.now() ? payload : null;
+}
+
 function pkcePair(): { verifier: string; challenge: string } {
   const verifier = randomBytes(32).toString("base64url");
   return { verifier, challenge: createHash("sha256").update(verifier).digest("base64url") };
@@ -280,6 +313,20 @@ function oauthError(res: Response, status: number, error: string, description?: 
   const body: Record<string, string> = { error };
   if (description) body.error_description = description;
   res.status(status).set({ "Cache-Control": "no-store", Pragma: "no-cache" }).json(body);
+}
+
+/** Token-endpoint errors: log a concise structured reason (never tokens/secrets). */
+function tokenEndpointError(
+  res: Response,
+  status: number,
+  error: string,
+  reason: string,
+  description?: string,
+): void {
+  if (status === 400 || status === 401) {
+    audit({ event: "oauth_facade_token", level: "warn", status, error, reason });
+  }
+  oauthError(res, status, error, description);
 }
 
 function issueClientId(record: DcrRecord): string {
@@ -430,8 +477,14 @@ export function setupOAuthFacade(options: {
   if (vcapName && !vcap) throw new Error(`DSP_OIDC_VCAP_SERVICE: service '${vcapName}' is not bound.`);
 
   const upstream = detectUpstream(env, vcap?.label);
-  const baseFromVcap = str(vcap?.credentials.url);
-  const base = (env.DSP_OIDC_ISSUER?.trim() || baseFromVcap || "").replace(/\/$/, "");
+  const baseFromVcap = str(vcap?.credentials.url)?.replace(/\/$/, "");
+  // Prefer VCAP API host for authorize/token. XSUAA JWT issuer is often <url>/oauth/token —
+  // strip that suffix when deriving endpoint defaults from DSP_OIDC_ISSUER alone.
+  let base = (env.DSP_OIDC_ISSUER?.trim() || baseFromVcap || "").replace(/\/$/, "");
+  if (upstream === "xsuaa") {
+    if (baseFromVcap) base = baseFromVcap;
+    else if (base.endsWith("/oauth/token")) base = base.slice(0, -"/oauth/token".length);
+  }
   const defaults = base ? defaultEndpoints(upstream, base) : undefined;
 
   const clientId =
@@ -721,15 +774,13 @@ export function registerOAuthFacadeRoutes(app: express.Express, helpers: { conne
       return;
     }
 
-    const codePayload: AuthCode = {
+    const code = issueAuthCode({
       tokens: exchanged.json,
       client_id: state.client_id,
       redirect_uri: state.redirect_uri,
       code_challenge: state.code_challenge,
       exp: Date.now() + CODE_TTL_MS,
-      n: randomBytes(12).toString("base64url"),
-    };
-    const code = seal("code", codePayload);
+    });
     redirectWith({ code });
   });
 
@@ -743,7 +794,7 @@ export function registerOAuthFacadeRoutes(app: express.Express, helpers: { conne
       const auth = authenticateClient(req);
       if ("error" in auth) {
         res.set("WWW-Authenticate", 'Basic realm="oauth"');
-        oauthError(res, 401, "invalid_client");
+        tokenEndpointError(res, 401, "invalid_client", "client_authentication_failed");
         return;
       }
 
@@ -754,29 +805,29 @@ export function registerOAuthFacadeRoutes(app: express.Express, helpers: { conne
         const redirectUri = str(body.redirect_uri);
         const codeVerifier = str(body.code_verifier);
         if (!code || !redirectUri || !codeVerifier) {
-          oauthError(res, 400, "invalid_request", "code, redirect_uri and code_verifier are required.");
+          tokenEndpointError(res, 400, "invalid_request", "missing_code_redirect_or_verifier", "code, redirect_uri and code_verifier are required.");
           return;
         }
-        const payload = unseal<AuthCode>("code", code);
-        if (!payload || !payload.n || !consumeNonce("code", payload.n, payload.exp)) {
-          oauthError(res, 400, "invalid_grant", "Authorization code is invalid, expired, or already used.");
+        const payload = takeAuthCode(code);
+        if (!payload) {
+          tokenEndpointError(res, 400, "invalid_grant", "code_invalid_expired_or_used", "Authorization code is invalid, expired, or already used.");
           return;
         }
         if (payload.client_id !== auth.client_id) {
-          oauthError(res, 400, "invalid_grant", "Authorization code was issued to another client.");
+          tokenEndpointError(res, 400, "invalid_grant", "code_client_mismatch", "Authorization code was issued to another client.");
           return;
         }
         if (payload.redirect_uri !== redirectUri) {
-          oauthError(res, 400, "invalid_grant", "redirect_uri does not match.");
+          tokenEndpointError(res, 400, "invalid_grant", "redirect_uri_mismatch", "redirect_uri does not match.");
           return;
         }
         if (pkceChallengeOf(codeVerifier) !== payload.code_challenge) {
-          oauthError(res, 400, "invalid_grant", "PKCE verification failed.");
+          tokenEndpointError(res, 400, "invalid_grant", "pkce_failed", "PKCE verification failed.");
           return;
         }
         const response = tokenResponseFromUpstream(payload.tokens, config.tokenField);
         if (!response) {
-          oauthError(res, 400, "invalid_grant", "Stored upstream token response is missing the configured token field.");
+          tokenEndpointError(res, 400, "invalid_grant", "missing_token_field", "Stored upstream token response is missing the configured token field.");
           return;
         }
         res.set({ "Cache-Control": "no-store", Pragma: "no-cache" }).json(response);
@@ -786,7 +837,7 @@ export function registerOAuthFacadeRoutes(app: express.Express, helpers: { conne
       if (grantType === "refresh_token") {
         const refreshToken = str(body.refresh_token);
         if (!refreshToken) {
-          oauthError(res, 400, "invalid_request", "refresh_token is required.");
+          tokenEndpointError(res, 400, "invalid_request", "missing_refresh_token", "refresh_token is required.");
           return;
         }
         const params = new URLSearchParams({
@@ -798,12 +849,12 @@ export function registerOAuthFacadeRoutes(app: express.Express, helpers: { conne
         if (config.scope.trim()) params.set("scope", config.scope);
         const refreshed = await upstreamToken(params);
         if (!refreshed.ok) {
-          oauthError(res, 400, "invalid_grant", "Upstream refresh failed.");
+          tokenEndpointError(res, 400, "invalid_grant", "upstream_refresh_failed", "Upstream refresh failed.");
           return;
         }
         const response = tokenResponseFromUpstream(refreshed.json, config.tokenField);
         if (!response) {
-          oauthError(res, 400, "invalid_grant", "Upstream refresh response missing the configured token field.");
+          tokenEndpointError(res, 400, "invalid_grant", "upstream_refresh_missing_token_field", "Upstream refresh response missing the configured token field.");
           return;
         }
         // Prefer a newly issued refresh_token; otherwise keep the one the client presented.
@@ -812,7 +863,7 @@ export function registerOAuthFacadeRoutes(app: express.Express, helpers: { conne
         return;
       }
 
-      oauthError(res, 400, "unsupported_grant_type", "Only authorization_code and refresh_token are supported.");
+      tokenEndpointError(res, 400, "unsupported_grant_type", "unsupported_grant_type", "Only authorization_code and refresh_token are supported.");
     },
   );
 }
