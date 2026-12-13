@@ -304,6 +304,16 @@ export function validateAnalyticModel(payload: unknown, options: { name?: string
       else add("error", "AM_SOURCE_ASSOCIATION_MISSING", `${path}/associationContexts/0/associationSteps`, `Source '${sourceEntity}' has no association '${step}' for dimension '${key}'.`, `Add association '${step}' (target ${entity}) with @ObjectModel.foreignKey.association on the FK column to the source view, deploy it, then the model.`);
     }
     summary.on_pairs = pairs;
+    // The AM association's on-condition names AM elements. UI-built models expose duplicated attributes such as
+    // 'ChartOfAccounts_GLAccount' (duplicated: true) whose attributeMapping points to the fact column 'ChartOfAccounts';
+    // resolve such names to the fact column before checking columns and mapping attributes.
+    const localColumn = (local: string): string => {
+      if (fromDimension || !amAssoc) return local;
+      const a = attributes[local];
+      const mapped = isMap(a) && String(a.attributeType ?? "").endsWith("FactSourceAttribute") && isMap(a.attributeMapping) && isMap(a.attributeMapping[sourceKey])
+        ? (a.attributeMapping[sourceKey] as Map).key : undefined;
+      return typeof mapped === "string" ? mapped : local;
+    };
 
     // Mapping attribute (usedForDimensionSourceKey), E.3.2.
     if (!fromDimension) {
@@ -325,7 +335,7 @@ export function validateAnalyticModel(payload: unknown, options: { name?: string
         }
         const column = isMap(attr.attributeMapping) && isMap(attr.attributeMapping[sourceKey]) ? (attr.attributeMapping[sourceKey] as Map).key : undefined;
         if (typeof column === "string") {
-          if (pairs.length && !pairs.some((p) => p.local === column)) {
+          if (pairs.length && !pairs.some((p) => p.local === column || p.local === attrName || localColumn(p.local) === column)) {
             add("error", "AM_DIMENSION_MAPPING_ATTRIBUTE_COLUMN", `${blPath}/attributes/${attrName}`, `Mapping attribute '${attrName}' (column '${column}') is not part of the association on-condition of dimension '${key}' (${pairs.map((p) => p.local).join(", ")}).`);
           }
           if (attr.text !== column) add("warning", "AM_DIMENSION_MAPPING_TEXT", `${blPath}/attributes/${attrName}/text`, `attributes.${attrName}.text should equal the FK column name '${column}' (is ${JSON.stringify(attr.text)}).`);
@@ -370,16 +380,17 @@ export function validateAnalyticModel(payload: unknown, options: { name?: string
         }
         if (keys.length > 1 && !fromDimension) {
           for (const p of pairs) {
-            if (!factColumnAttribute.has(`${sourceKey}\u0000${p.local}`)) {
+            if (!factColumnAttribute.has(`${sourceKey}\u0000${localColumn(p.local)}`)) {
               add("error", "AM_COMPOUND_KEY_MAPPING_ATTRIBUTE_MISSING", `${blPath}/attributes`, `Compound key '${p.remote}' of dimension '${entity}' is joined from column '${p.local}', but the model exposes no attribute for '${p.local}' (Data Builder: missing mapping attribute for the association).`, `Add a FactSourceAttribute '${p.local}' (attributeMapping ${sourceKey}.key = '${p.local}', text '${p.local}') and the element/column in the model.`);
             }
           }
         }
         if (sourceDef) {
           for (const p of pairs) {
-            const l = elementsOf(sourceDef)[p.local];
+            const column = localColumn(p.local);
+            const l = elementsOf(sourceDef)[column];
             const r = elementsOf(dimDef)[p.remote];
-            if (!l) { add("error", "AM_ASSOCIATION_COLUMN_MISSING", path, `Association column '${p.local}' does not exist in source '${sourceEntity}'.`); continue; }
+            if (!l) { add("error", "AM_ASSOCIATION_COLUMN_MISSING", path, `Association column '${column}'${column !== p.local ? ` (AM attribute '${p.local}')` : ""} does not exist in source '${sourceEntity}'.`); continue; }
             if (!r) { add("error", "AM_ASSOCIATION_COLUMN_MISSING", path, `Association column '${p.remote}' does not exist in dimension '${entity}'.`); continue; }
             if (isMap(l) && isMap(r) && l.type && r.type && l.type !== r.type) {
               add("error", "AM_ASSOCIATION_TYPE_MISMATCH", path, `Association '${p.local}' (${typeLabel(l)}) = '${p.remote}' (${typeLabel(r)}) joins different types.`, "Cast the fact column to the dimension key type in the fact view.");

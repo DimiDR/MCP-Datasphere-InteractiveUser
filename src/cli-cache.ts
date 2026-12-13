@@ -25,8 +25,11 @@ export function prepareIsolatedCliHome(home: string): void {
 }
 
 /** Unauthorized + outdated CLI messages that a cache init retry cannot fix. */
-export function cliFailureHints(stdout: string, stderr: string): string[] {
+export function cliFailureHints(stdout: string, stderr: string, args: readonly string[] = []): string[] {
   const message = `${stdout}\n${stderr}`.toLowerCase();
+  // The outdated-CLI notice ("... Run 'npm install ...' to update") must not trigger command-specific hints.
+  const backend = message.split("\n").filter((line) => !line.includes("installation is outdated")).join("\n");
+  const command = args[0] === "objects" ? args[2] : undefined;
   const hints: string[] = [];
   if (message.includes("installation is outdated") && message.includes("unknown command")) {
     hints.push("The installed datasphere CLI does not know this command. Update it: npm install -g @sap/datasphere-cli@latest, then retry.");
@@ -36,10 +39,10 @@ export function cliFailureHints(stdout: string, stderr: string): string[] {
   if (/\b401\b|unauthorized/.test(message)) {
     hints.push("CLI got 401 Unauthorized. Call login_interactive and retry; if it persists, check auth_status.");
   }
-  if (message.includes("failed to create an object")) {
+  if (backend.includes("failed to create an object")) {
     hints.push("create is not an upsert: it fails when an object with this technical name already exists (or the payload is invalid). To change an existing object use objects <type> update --space <id> --technical-name <name> --file-path|--input <payload>, or the update_object tool (confirm_overwrite: true; upsert: true creates it if missing).");
   }
-  if (message.includes("failed to update") || (message.includes("failed to read") && message.includes("update"))) {
+  if (backend.includes("failed to update") || (command === "update" && backend.includes("failed to read"))) {
     hints.push("update only changes an existing object: check --technical-name, that the payload defines the same name, and that the object exists in this Space (read_object / objects <type> list --technical-names).");
   }
   return hints;

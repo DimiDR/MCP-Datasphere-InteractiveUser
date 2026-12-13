@@ -661,7 +661,7 @@ function packResult(
   if (currentPolicy().readObjectPrefixes.length && args[0] === "objects" && ["list", "read"].includes(args[2])) {
     raw = { ...raw, stdout: raw.exitCode === 0 && !raw.timedOut ? checkedCliReadOutput(currentPolicy(), args, raw.stdout) : "", stderr: raw.exitCode === 0 && !raw.timedOut ? "" : "CLI read failed; backend output hidden by read safeguard." };
   }
-  const hints = raw.exitCode !== 0 || raw.timedOut ? cliFailureHints(raw.stdout, raw.stderr) : [];
+  const hints = raw.exitCode !== 0 || raw.timedOut ? cliFailureHints(raw.stdout, raw.stderr, args) : [];
   if (hints.length) extra = { ...extra, warnings: [...(extra?.warnings ?? []), ...hints] };
   const out = truncate(redact(raw.stdout));
   const errOut = truncate(redact(raw.stderr));

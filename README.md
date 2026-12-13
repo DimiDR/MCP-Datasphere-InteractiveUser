@@ -1,6 +1,6 @@
 # SAP Datasphere Interactive User MCP
 
-MCP server for SAP Datasphere that combines Interactive Usage OAuth, the consumption catalog and analytical/relational OData with a thin bridge to the official `datasphere` CLI. Version **2.3.0**. It runs over **stdio** for a single local user or as stateless **http-streamable** for multiple users and multiple tenants.
+MCP server for SAP Datasphere that combines Interactive Usage OAuth, the consumption catalog and analytical/relational OData with a thin bridge to the official `datasphere` CLI. Version **2.3.1**. It runs over **stdio** for a single local user or as stateless **http-streamable** for multiple users and multiple tenants.
 
 ## Operating modes
 

@@ -1,5 +1,5 @@
 import { datasphereCliRun, parseCliJson, type CliRunResult } from "./cli.js";
-import { assertOperation, FOLDER_NAME, folderMovableTypes } from "./policy.js";
+import { assertNotProtected, assertObjectName, assertOperation, FOLDER_NAME, folderMovableTypes } from "./policy.js";
 import { currentPolicy } from "./context.js";
 
 /**
@@ -148,7 +148,14 @@ export async function moveObjectsToFolder(options: {
   folder?: string | null;
   objects: { technical_name: string; type?: MovableType }[];
 }): Promise<Record<string, unknown>> {
-  assertOperation(currentPolicy(), "write", options.spaceId);
+  const policy = currentPolicy();
+  assertOperation(policy, "write", options.spaceId);
+  // Fail fast before any CLI call (also read-only folder/type lookups): name prefixes and protected objects.
+  for (const obj of options.objects) {
+    if (FOLDER_NAME.test(obj.technical_name) && (obj.type === undefined || obj.type === "folders")) continue;
+    assertObjectName(policy, obj.technical_name);
+    assertNotProtected(policy, obj.technical_name, "move");
+  }
   const folder = options.folder || undefined;
   if (folder !== undefined) {
     if (!FOLDER_NAME.test(folder)) throw new Error("folder must be a folder technical name (Folder_XXXXXXXX). Use list_folders or create_folder.");

@@ -5,6 +5,37 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 [Semantic Versioning](https://semver.org/). Entries before 1.4.0 were reconstructed from the Git history;
 the package version stayed at 1.3.0 during that period, so they are grouped by date.
 
+## [2.3.1] - 2026-12-13
+
+Fixes aus dem Live-Test der 2.3.0-Funktionen gegen einen Sandbox-Tenant (CLI 2026.22). 61 Tools.
+
+### Behoben
+- **`get_object_deploy_status` / `update_object`: echte Status-Werte.** Die CLI-Liste liefert `Deployed` und
+  `LocalChangesToDeploy` (gespeichert, nicht deployt; z. B. nach `--no-deploy`), nicht „Changes to Deploy“. `deployed`,
+  `needs_attention` und `changes_not_deployed` werden jetzt aus dem Status abgeleitet (unbekannte Werte: nur
+  `needs_attention`). `update_object` meldet in `before`/`after` zusätzlich den Repository-Status (eine Listenabfrage
+  vor und nach dem Speichern).
+- **Keine Schein-Zeitstempel mehr.** Die CLI-Liste kennt nur die Felder `technicalName` und `status`; der Read-Export von
+  SQL-Views und Local Tables enthält keine Änderungs-/Deploy-Daten. Neues Feld `dates_available`. Platzhalter
+  `modificationDate: 0` im `uiModel` wurden bisher als Datum gewertet (`Date.parse("0")` = Jahr 2000, daraus
+  `changes_not_deployed: false`); sie werden ignoriert, Epoch-Werte werden als ISO-Zeitstempel ausgegeben.
+- **`validate_analytic_model`: keine Fehlalarme bei im Data Builder erstellten Modellen.** Die Association eines AM
+  verweist auf AM-Elemente; duplizierte Attribute (z. B. `<Schlüssel>_<Dimension>`, `duplicated: true`) zeigen per
+  `attributeMapping` auf die Faktspalte. Diese Namen werden jetzt aufgelöst, statt `AM_ASSOCIATION_COLUMN_MISSING` /
+  `AM_COMPOUND_KEY_MAPPING_ATTRIBUTE_MISSING` zu melden.
+- **`move_objects_to_folder`** prüft Schreib-Präfixe und `DSP_PROTECTED_OBJECT_PREFIXES` für alle Objekte vor dem ersten
+  CLI-Aufruf (bisher liefen Ordner-/Typ-Abfragen vorher; geschrieben wurde auch damals nichts).
+- CLI-Fehlerhinweise: Die Meldung „installation is outdated … to update“ löste bei einem fehlgeschlagenen `read` den
+  `update`-Hinweis aus. Befehlsspezifische Hinweise prüfen jetzt den CLI-Befehl und ignorieren die Outdated-Meldung.
+
+### Live bestätigt (keine Änderung nötig)
+- `update_object`: ohne bzw. mit `confirm_overwrite: false` abgelehnt; Update mit `folder` behält den Ordner; ein Update
+  ohne `_meta` lässt die Ordnerzuordnung unverändert; `upsert: true` legt neue Views samt Ordner an.
+- `prepare_table_preview_view`: die erzeugte View deployt und ist über die Consumption-API lesbar.
+- `create` mit `folderAssignment` auf einen nicht existierenden Ordner wird von SAP ohne Fehler gespeichert, der Ordner
+  ist danach `null`. Ordner-Technical-Names: `Folder_` + 8 Großbuchstaben (keine Ziffern).
+- Tests: 177.
+
 ## [2.3.0] - 2026-12-13
 
 Bestehende Objekte ändern (`update`), Analytic-Model-Validierung vor dem Deploy und Diagnose-Werkzeuge. Schließt bzw.

@@ -198,6 +198,20 @@ test("update_object needs confirm_overwrite and a matching payload before any CL
   assert.deepEqual(calls(), []);
 });
 
+test("move_objects_to_folder rejects protected or non-matching names before any CLI call (also no folder/type lookup)", async () => {
+  const { moveObjectsToFolder } = await import("../dist/folders.js");
+  setState({});
+  config.policy = guarded;
+  try {
+    await assert.rejects(() => moveObjectsToFolder({ spaceId: "MY_SPACE", folder: "Folder_ABCDEFGH", objects: [{ technical_name: "AA_OK", type: "views" }, { technical_name: "MY_R_AM" }] }), /'MY_R_AM' is protected/);
+  } finally { config.policy = write; }
+  config.policy = parsePolicy({ DSP_ALLOW_WRITE: "true", DSP_ALLOWED_WRITE_SPACES: "MY_SPACE", DSP_ALLOW_WRITE_OBJECT_PREFIXES: "AA_" });
+  try {
+    await assert.rejects(() => moveObjectsToFolder({ spaceId: "MY_SPACE", objects: [{ technical_name: "BB_X", type: "views" }] }), /DSP_ALLOW_WRITE_OBJECT_PREFIXES/);
+  } finally { config.policy = write; }
+  assert.deepEqual(calls(), []);
+});
+
 test("update_object reads, updates with --technical-name and reads back (#2, #23)", async () => {
   setState({
     "views read V_A": { stdout: view("V_A", { _meta: { modificationDate: "2026-12-13T13:41:06Z", deploymentDate: "2026-12-13T13:41:18Z" } }) },
@@ -206,12 +220,12 @@ test("update_object reads, updates with --technical-name and reads back (#2, #23
   const r = await ops.updateObject({ ...base, noDeploy: true, folder: "Folder_MYFOLDER" });
   assert.equal(r.ok, true);
   assert.equal(r.operation, "update");
-  assert.deepEqual(actions(), ["views read V_A", "views update V_A", "views read V_A"]);
-  const update = calls()[1];
+  assert.deepEqual(actions(), ["views read V_A", "views list", "views update V_A", "views read V_A", "views list"]);
+  const update = calls()[2];
   assert.ok(update.args.includes("--no-deploy"));
   assert.ok(update.args.includes("--file-path"), "payload goes through the checked snapshot");
   assert.equal(update.payload.definitions.V_A._meta.dependencies.folderAssignment, "Folder_MYFOLDER");
-  assert.equal(r.before.deployment_date, "2026-12-13T13:41:18Z");
+  assert.equal(r.before.deployment_date, "2026-12-13T13:41:18.000Z");
   assert.ok(r.warnings.some((w) => /Folder_MYFOLDER was sent.*read-back shows no folder/.test(w)));
 });
 
@@ -222,7 +236,7 @@ test("update_object refuses missing objects unless upsert, then uses create (#3)
   setState({ "views read V_A": { stderr: "Failed to read the JSON definition of an object", code: 1 }, "views create": { stdout: "Saved" } });
   const r = await ops.updateObject({ ...base, upsert: true });
   assert.equal(r.operation, "create");
-  assert.deepEqual(actions(), ["views read V_A", "views create", "views read V_A"]);
+  assert.deepEqual(actions(), ["views read V_A", "views create", "views read V_A", "views list"]);
   assert.ok(!calls()[1].args.includes("--technical-name"));
 });
 
@@ -263,4 +277,53 @@ test("read_object omits editorSettings and reports dates; deploy status combines
   assert.equal(status.objects[1].exists, false);
   const list = calls().find((c) => c.args[2] === "list");
   assert.deepEqual(list.args.slice(list.args.indexOf("--select"), list.args.indexOf("--select") + 2), ["--select", "technicalName,status"]);
+});
+
+test("deploy status uses the real CLI status values; SQL views without dates still get changes_not_deployed", async () => {
+  // Shapes observed live with CLI 2026.22: list rows {technicalName, status}, read export without any date field,
+  // unknown names -> list [] and read "Failed to read the JSON definition of an object".
+  setState({
+    "views read V_SQL": { stdout: view("V_SQL", { _meta: { dependencies: { folderAssignment: "Folder_ABCDEFGH" } } }) },
+    "views read V_OK": { stdout: view("V_OK") },
+    "views read V_NONE": { stdout: "Failed to read the JSON definition of an object\n", code: 1 },
+    "views list": { stdout: [{ technicalName: "V_SQL", status: "LocalChangesToDeploy" }, { technicalName: "V_OK", status: "Deployed" }] },
+  });
+  const status = await ops.objectDeployStatus({ spaceId: "MY_SPACE", objectType: "views", technicalNames: ["V_SQL", "V_OK", "V_NONE"] });
+  const [sql, ok, none] = status.objects;
+  assert.equal(sql.status, "LocalChangesToDeploy");
+  assert.equal(sql.changes_not_deployed, true);
+  assert.equal(sql.needs_attention, true);
+  assert.equal(sql.dates_available, false);
+  assert.equal(sql.modification_date, null);
+  assert.equal(ok.status, "Deployed");
+  assert.equal(ok.changes_not_deployed, false);
+  assert.equal(ok.needs_attention, false);
+  assert.equal(none.exists, false);
+  assert.equal(none.status, null);
+  assert.match(status.note, /LocalChangesToDeploy/);
+});
+
+test("update_object reports the repository status before and after the save", async () => {
+  setState({
+    "views read V_UPD": { stdout: view("V_UPD") },
+    "views list": { stdout: [{ technicalName: "V_UPD", status: "Deployed" }] },
+    "views update": { stdout: { message: "Saved 'V_UPD' in 'MY_SPACE'" } },
+  });
+  const r = await ops.updateObject({ objectType: "views", spaceId: "MY_SPACE", technicalName: "V_UPD", payload: JSON.stringify(view("V_UPD")), confirmOverwrite: true, noDeploy: true });
+  assert.equal(r.ok, true);
+  assert.equal(r.before.status, "Deployed");
+  assert.equal(r.after.status, "Deployed");
+  assert.equal(r.before.dates_available, false);
+  assert.equal(r.before.changes_not_deployed, false);
+  assert.equal(calls().filter((c) => c.args[2] === "list").length, 2);
+});
+
+test("failure hints: the outdated-CLI notice does not trigger the update hint on a failed read", () => {
+  const notice = "Your local CLI installation is outdated. Run 'npm install @sap/datasphere-cli@latest [-g]' to update\n";
+  const read = cliFailureHints(notice + "Failed to read the JSON definition of an object\n", "", ["objects", "views", "read", "--space", "S", "--technical-name", "X"]);
+  assert.ok(!read.some((h) => /update only changes/.test(h)));
+  assert.ok(read.some((h) => /harmless/.test(h)));
+  const update = cliFailureHints(notice + "Failed to read the JSON definition of an object\n", "", ["objects", "views", "update", "--space", "S", "--technical-name", "X"]);
+  assert.ok(update.some((h) => /update only changes/.test(h)));
+  assert.ok(cliFailureHints("Failed to update an object", "").some((h) => /update only changes/.test(h)));
 });

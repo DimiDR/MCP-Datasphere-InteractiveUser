@@ -112,6 +112,25 @@ test("compound keys: representative key, unmapped key and missing mapping attrib
   assert.ok(codes(validateAnalyticModel(model(), { sources: badRep })).includes("AM_DIMENSION_REPRESENTATIVE_KEY_INVALID"));
 });
 
+test("UI-built duplicated attributes (e.g. ControllingArea_CC -> fact column ControllingArea) are resolved, no false positives", () => {
+  // Shape of Data Builder models: the AM association joins from a duplicated attribute (duplicated: true,
+  // usedForDimensionSourceKey) whose attributeMapping points to the fact column; the AM element name is not a fact column.
+  const ui = (mappedColumn = "ControllingArea") => {
+    const m = model({ exposeArea: true });
+    const bl = m.businessLayerDefinitions.AM_J;
+    bl.attributes.ControllingArea_CC = { text: "Controlling area", attributeMapping: { J: { key: mappedColumn } }, attributeType: "AnalyticModelAttributeType.FactSourceAttribute", duplicated: true, usedForDimensionSourceKey: "0" };
+    const els = m.definitions.AM_J.elements;
+    els.ControllingArea_CC = { "@UI.hidden": true };
+    els[`_CC${INF}0`].on = [{ ref: ["ControllingArea_CC"] }, "=", { ref: [`_CC${INF}0`, "ControllingArea"] }, "and", { ref: ["CostCenter"] }, "=", { ref: [`_CC${INF}0`, "CostCenter"] }];
+    return m;
+  };
+  const r = validateAnalyticModel(ui(), { sources: sources() });
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.valid, true);
+  const broken = validateAnalyticModel(ui("NO_SUCH_COLUMN"), { sources: sources() });
+  assert.ok(broken.errors.some((e) => e.code === "AM_ASSOCIATION_COLUMN_MISSING" && /'NO_SUCH_COLUMN' \(AM attribute 'ControllingArea_CC'\)/.test(e.message)));
+});
+
 test("time dimension DAY must be joined from a cds.Date column (YYYYMMDD strings are rejected)", () => {
   const r = validateAnalyticModel(model(), { sources: sources({ timeType: "cds.String" }) });
   const e = r.errors.find((x) => x.code === "AM_TIME_DIMENSION_TYPE");

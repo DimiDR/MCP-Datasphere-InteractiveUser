@@ -107,7 +107,7 @@ export type ServerOptions = {
 };
 
 export const SERVER_NAME = "sap-datasphere-interactive-mcp";
-export const SERVER_VERSION = "2.3.0";
+export const SERVER_VERSION = "2.3.1";
 
 /**
  * Route every `server.tool(name, description, shape, handler)` registration through the options.
@@ -1158,7 +1158,7 @@ function registerTools(server: McpServer): void {
 
   server.tool(
     "get_object_deploy_status",
-    "Design-time vs runtime check for up to 25 objects of one type: repository status from the CLI list (--select technicalName,status, e.g. Deployed / Changes to Deploy) plus modificationDate/deploymentDate from the saved definition and changes_not_deployed. Use after changes in the Data Builder to see whether they were saved AND deployed. Unsaved editor drafts are invisible to every API. Read-only.",
+    "Design-time vs runtime check for up to 25 objects of one type: repository status from the CLI list (--select technicalName,status; observed values Deployed and LocalChangesToDeploy = saved but not deployed) with deployed/changes_not_deployed derived from it, plus modification/deployment dates where the saved definition carries them (Graphical View uiModel; SQL views and local tables have none: dates_available false). Use after changes in the Data Builder to see whether they were saved AND deployed. Unsaved editor drafts are invisible to every API. Read-only.",
     {
       space_id: z.string().min(1),
       object_type: z.enum([...objectTypes] as [string, ...string[]]),

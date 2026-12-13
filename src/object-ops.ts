@@ -5,7 +5,7 @@ import {
 } from "./policy.js";
 import { assertUpdateTarget } from "./object-safeguard.js";
 import { analyticModelSourceNames, validateAnalyticModel, type AnalyticModelValidation, type SourceDefinitions } from "./am-validate.js";
-import { compactObjectExport, deploymentInfo, replicationIsNewWarning, replicationTargets, summarizeObjectExport } from "./object-tools.js";
+import { compactObjectExport, deploymentInfo, interpretRepositoryStatus, replicationIsNewWarning, replicationTargets, summarizeObjectExport } from "./object-tools.js";
 
 /**
  * Tenant-backed object operations built only on the guarded CLI runner (datasphereCliRun), so every
@@ -135,36 +135,48 @@ export async function verifyReplicationTargets(spaceId: string, payload: unknown
   };
 }
 
+/** Repository status per name from `objects <type> list --select technicalName,status` (one CLI call). */
+async function listRepositoryStatus(objectType: string, spaceId: string, names: string[]): Promise<{ status: globalThis.Map<string, unknown>; error?: string; selectUsed: boolean }> {
+  const restricted = currentPolicy().readObjectPrefixes.length > 0;
+  const args = ["objects", objectType, "list", "--space", spaceId, "--technical-names", names.join(","), "--top", "100"];
+  if (!restricted) args.push("--select", "technicalName,status");
+  const listed = await datasphereCliRun({ args, noCache: true });
+  const status = new globalThis.Map<string, unknown>();
+  if (!listed.ok) return { status, error: failure(listed).slice(0, 400), selectUsed: !restricted };
+  try {
+    const rows = parseCliJson(listed.stdout);
+    const list = Array.isArray(rows) ? rows : isMap(rows) && Array.isArray(rows.value) ? rows.value : [];
+    for (const r of list) {
+      if (typeof r === "string") status.set(r, null);
+      else if (isMap(r) && typeof r.technicalName === "string") status.set(r.technicalName, r.status ?? null);
+    }
+  } catch { return { status, error: "unsupported CLI list output", selectUsed: !restricted }; }
+  return { status, selectUsed: !restricted };
+}
+
 export async function objectDeployStatus(options: { spaceId: string; objectType: string; technicalNames: string[]; includeDates?: boolean }): Promise<Record<string, unknown>> {
   assertType(options.objectType);
   const names = options.technicalNames.slice(0, 25);
   for (const name of names) if (!TECHNICAL_NAME.test(name)) throw new Error(`Invalid technical name '${name}'.`);
-  const restricted = currentPolicy().readObjectPrefixes.length > 0;
-  const args = ["objects", options.objectType, "list", "--space", options.spaceId, "--technical-names", names.join(","), "--top", "100"];
-  if (!restricted) args.push("--select", "technicalName,status");
-  const listed = await datasphereCliRun({ args, noCache: true });
-  const status = new globalThis.Map<string, unknown>();
-  let listError: string | undefined;
-  if (listed.ok) {
-    try {
-      const rows = parseCliJson(listed.stdout);
-      const list = Array.isArray(rows) ? rows : isMap(rows) && Array.isArray(rows.value) ? rows.value : [];
-      for (const r of list) {
-        if (typeof r === "string") status.set(r, null);
-        else if (isMap(r) && typeof r.technicalName === "string") status.set(r.technicalName, r.status ?? null);
-      }
-    } catch { listError = "unsupported CLI list output"; }
-  } else listError = failure(listed).slice(0, 400);
+  const { status, error: listError, selectUsed } = await listRepositoryStatus(options.objectType, options.spaceId, names);
   const objects: Record<string, unknown>[] = [];
   for (const name of names) {
     const entry: Record<string, unknown> = { technical_name: name, exists: listError ? null : status.has(name), status: status.get(name) ?? null };
-    const s = typeof entry.status === "string" ? entry.status : "";
-    if (s) entry.needs_attention = !/^deployed$/i.test(s.trim());
+    const fromStatus = interpretRepositoryStatus(entry.status);
+    if (fromStatus.needs_attention !== null) Object.assign(entry, { deployed: fromStatus.deployed, needs_attention: fromStatus.needs_attention, changes_not_deployed: fromStatus.changes_not_deployed });
     if (options.includeDates !== false && (status.has(name) || listError)) {
       try {
         const exported = await readObjectExport(options.objectType, options.spaceId, name, { noCache: true });
         if (exported === undefined) entry.exists = false;
-        else Object.assign(entry, deploymentInfo(exported));
+        else {
+          const dates = deploymentInfo(exported);
+          entry.modification_date = dates.modification_date;
+          entry.deployment_date = dates.deployment_date;
+          entry.dates_available = dates.dates_available;
+          // The repository status is authoritative; dates only fill the gap when the list has no status.
+          if (entry.changes_not_deployed === undefined || entry.changes_not_deployed === null) entry.changes_not_deployed = dates.changes_not_deployed;
+          if (dates.never_deployed) entry.never_deployed = true;
+        }
       } catch (e) { entry.read_error = e instanceof Error ? e.message.slice(0, 300) : String(e); }
     }
     objects.push(entry);
@@ -174,9 +186,17 @@ export async function objectDeployStatus(options: { spaceId: string; objectType:
     object_type: options.objectType,
     objects,
     ...(listError ? { list_error: listError } : {}),
-    ...(restricted ? { note_status: "Read name restrictions are active: the CLI list runs without --select, so status is not available; dates come from the object read." } : {}),
-    note: "status comes from the repository list (e.g. Deployed / Changes to Deploy / Not Deployed); dates from the saved design-time object. Unsaved editor changes in an open Data Builder tab are not visible to any API. changes_not_deployed=true means the last save is newer than the last deployment: deploy in the Data Builder or update with deployment.",
+    ...(!selectUsed ? { note_status: "Read name restrictions are active: the CLI list runs without --select, so status is not available; dates come from the object read." } : {}),
+    note: "status is the repository status of the CLI list (observed values: Deployed, LocalChangesToDeploy = saved but not deployed); changes_not_deployed is derived from it. " +
+      "The CLI list only supports the fields technicalName and status, and the read export of SQL views and local tables contains no modification/deployment timestamps (dates_available: false); Graphical Views may carry them inside editorSettings.uiModel. " +
+      "Unsaved editor changes in an open Data Builder tab are not visible to any API.",
   };
+}
+
+/** Dates of a read export combined with the repository status (authoritative for changes_not_deployed). */
+function withStatus(status: unknown, dates: Record<string, unknown>): Record<string, unknown> {
+  const s = interpretRepositoryStatus(status);
+  return { status: status ?? null, ...dates, ...(s.changes_not_deployed !== null ? { changes_not_deployed: s.changes_not_deployed } : {}) };
 }
 
 export async function updateObject(options: {
@@ -216,6 +236,11 @@ export async function updateObject(options: {
   }
 
   const existing = await readObjectExport(options.objectType, options.spaceId, options.technicalName, { noCache: true });
+  const statusOf = async (): Promise<unknown> => {
+    const r = await listRepositoryStatus(options.objectType, options.spaceId, [options.technicalName]).catch(() => undefined);
+    return r && !r.error && r.selectUsed ? r.status.get(options.technicalName) ?? null : undefined;
+  };
+  const statusBefore = existing === undefined ? null : await statusOf();
   if (existing === undefined && !options.upsert) {
     throw new Error(`Object '${options.technicalName}' (${options.objectType}) does not exist in Space '${options.spaceId}'. Use create, or upsert: true to create it. Nothing was changed.`);
   }
@@ -243,6 +268,7 @@ export async function updateObject(options: {
   if (options.noDeploy) args.push("--no-deploy");
   const result = await datasphereCliRun({ args });
   const after = result.ok ? await readObjectExport(options.objectType, options.spaceId, options.technicalName, { noCache: true }).catch(() => undefined) : undefined;
+  const statusAfter = result.ok ? await statusOf() : statusBefore;
   if (result.ok && options.folder) {
     const root = payloadRoot(options.objectType);
     const def = isMap(after) && isMap(after[root]) ? (after[root] as Map)[options.technicalName] : undefined;
@@ -265,11 +291,11 @@ export async function updateObject(options: {
     technical_name: options.technicalName,
     deployed: result.ok ? !options.noDeploy : false,
     cli: { exit_code: result.exit_code, stdout: result.stdout.slice(0, 2000), stderr: result.stderr.slice(0, 2000), warnings: result.warnings },
-    before: existing === undefined ? null : deploymentInfo(existing),
-    after: after === undefined ? null : deploymentInfo(after),
+    before: existing === undefined ? null : withStatus(statusBefore, deploymentInfo(existing)),
+    after: after === undefined ? null : withStatus(statusAfter, deploymentInfo(after)),
     ...(validation ? { validation } : {}),
     ...(replication ? { replication_targets: replication } : {}),
     warnings: warnings.length ? warnings : undefined,
-    note: "Read the object back (read_object) or query it to verify the change. Objects that consume this one (e.g. analytic models on a view) are not redeployed automatically.",
+    note: "before/after.status is the repository status (Deployed, LocalChangesToDeploy = saved but not deployed). The CLI exposes no save/deploy timestamps for SQL views and local tables (dates_available: false). Read the object back (read_object) or query it to verify the change. Objects that consume this one (e.g. analytic models on a view) are not redeployed automatically.",
   };
 }
