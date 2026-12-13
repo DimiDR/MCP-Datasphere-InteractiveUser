@@ -9,7 +9,7 @@ import {
 
 const table = {
   definitions: {
-    LIEKEN_L_SEMTAG: {
+    MY_L_SEMTAG: {
       kind: "entity",
       elements: {
         GLAccount: { type: "cds.String", length: 10, key: true, notNull: true },
@@ -46,7 +46,7 @@ test("CSV check reports header, key, duplicate and type problems (#18 pre-check)
   const r = validateCsvForTable(table, csv);
   assert.equal(r.ok, false);
   const all = r.errors.join("\n");
-  assert.match(all, /not in table LIEKEN_L_SEMTAG: Extra/);
+  assert.match(all, /not in table MY_L_SEMTAG: Extra/);
   assert.match(all, /'ChartOfAccounts' is empty but a key/);
   assert.match(all, /'ValidFrom' = "2026-13-01" is invalid calendar date/);
   assert.match(all, /'ValidFrom' = "01.01.2026" is not a date YYYY-MM-DD/);
@@ -62,7 +62,7 @@ test("preview view exposes a local table for consumption with NULL/EMPTY/VALUE f
   const payload = JSON.parse(r.payload);
   const def = payload.definitions.AD_H_SEMTAG_PREVIEW;
   assert.equal(def["@DataWarehouse.consumption.external"], true);
-  assert.deepEqual(def.query.SELECT.from, { ref: ["LIEKEN_L_SEMTAG"], as: "T" });
+  assert.deepEqual(def.query.SELECT.from, { ref: ["MY_L_SEMTAG"], as: "T" });
   assert.equal(def.query.SELECT.columns.length, 7);
   assert.deepEqual(Object.keys(def.elements).slice(-1), ["IsFunctionalAreaPermitted__STATE"]);
   const flag = def.query.SELECT.columns[6];
@@ -70,7 +70,7 @@ test("preview view exposes a local table for consumption with NULL/EMPTY/VALUE f
   assert.match(def["@DataWarehouse.sqlEditor.query"], /WHEN "T"."IsFunctionalAreaPermitted" = '' THEN 'EMPTY'/);
   assert.equal(def.elements.GLAccount.key, true);
   assert.equal(buildTablePreviewView(table, { viewName: "V", nullEmptyColumns: "all-strings" }).diagnostic_columns.length, 3);
-  assert.throws(() => buildTablePreviewView(table, { viewName: "LIEKEN_L_SEMTAG" }), /differ/);
+  assert.throws(() => buildTablePreviewView(table, { viewName: "MY_L_SEMTAG" }), /differ/);
   assert.throws(() => buildTablePreviewView(table, { viewName: "V", nullEmptyColumns: ["NOPE"] }), /not a column/);
   assert.throws(() => buildTablePreviewView({ definitions: { X: {} } }, { viewName: "V" }), /no elements/);
 });

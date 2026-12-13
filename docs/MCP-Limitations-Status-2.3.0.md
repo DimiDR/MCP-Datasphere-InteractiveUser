@@ -1,6 +1,6 @@
-# Status of the 24 MCP limitations (Lieken Baustein 1–3, 13.12.2026) – release 2.3.0
+# Status of the 24 MCP limitations (Praxistest, 13.12.2026) – release 2.3.0
 
-Source: `DSP-SAC-Lieken-Seamless-Planning/docs/MCP-Limitations.md`.
+Source: `internal project test report MCP-Limitations.md`.
 Status: **CLOSED** = solved in the MCP; **PARTIAL** = improved in the MCP, a remainder is SAP-side or heuristic;
 **SAP-SIDE** = needs an SAP Datasphere API/CLI/tenant capability that does not exist (documented, not hacked);
 **OPEN** = solvable in the MCP but not part of this release.

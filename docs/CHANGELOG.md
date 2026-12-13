@@ -8,7 +8,7 @@ the package version stayed at 1.3.0 during that period, so they are grouped by d
 ## [2.3.0] - 2026-12-13
 
 Bestehende Objekte ändern (`update`), Analytic-Model-Validierung vor dem Deploy und Diagnose-Werkzeuge. Schließt bzw.
-verbessert Punkte aus `MCP-Limitations.md` (Lieken Baustein 1–3, 13.12.2026). 61 Tools.
+verbessert Punkte aus `MCP-Limitations.md` (Praxistest, 13.12.2026). 61 Tools.
 
 ### Behoben
 - **`update` für alle Objekttypen** (Views, Local Tables, Analytic Models, Replication Flows, Task Chains, …; #2, #23):

@@ -43,8 +43,8 @@ const { clearCache } = await import("../dist/cache.js");
 
 config.tokenFile = tokenFile;
 config.cli.path = fakeCli;
-const write = parsePolicy({ DSP_ALLOW_WRITE: "true", DSP_ALLOWED_WRITE_SPACES: "AD_MCP" });
-const guarded = parsePolicy({ DSP_ALLOW_WRITE: "true", DSP_ALLOW_DELETE: "true", DSP_ALLOWED_WRITE_SPACES: "AD_MCP", DSP_PROTECTED_OBJECT_PREFIXES: "LIEKEN_" });
+const write = parsePolicy({ DSP_ALLOW_WRITE: "true", DSP_ALLOWED_WRITE_SPACES: "MY_SPACE" });
+const guarded = parsePolicy({ DSP_ALLOW_WRITE: "true", DSP_ALLOW_DELETE: "true", DSP_ALLOWED_WRITE_SPACES: "MY_SPACE", DSP_PROTECTED_OBJECT_PREFIXES: "MY_" });
 config.policy = write;
 
 const view = (name, extra = {}) => ({ definitions: { [name]: { kind: "entity", "@EndUserText.label": name, elements: { ID: { type: "cds.String", length: 10, key: true } }, ...extra } } });
@@ -57,25 +57,25 @@ process.on("exit", () => rmSync(work, { recursive: true, force: true }));
 
 test("update accepts --technical-name and requires it (CLI: PUT .../{technicalName}, otherwise interactive prompt)", () => {
   for (const type of ["views", "local-tables", "analytic-models", "replication-flows", "task-chains"]) {
-    const args = ["objects", type, "update", "--space", "AD_MCP", "--technical-name", "X_A", "--file-path", "x.json", "--no-deploy"];
+    const args = ["objects", type, "update", "--space", "MY_SPACE", "--technical-name", "X_A", "--file-path", "x.json", "--no-deploy"];
     assert.deepEqual(authorizeCli(write, args), args);
-    assert.throws(() => authorizeCli(write, ["objects", type, "update", "--space", "AD_MCP", "--file-path", "x.json"]), /requires --technical-name.*prompts interactively/);
+    assert.throws(() => authorizeCli(write, ["objects", type, "update", "--space", "MY_SPACE", "--file-path", "x.json"]), /requires --technical-name.*prompts interactively/);
   }
-  assert.throws(() => authorizeCli(write, ["objects", "views", "update", "--space", "AD_MCP", "--technical-name", "../X", "--input", "{}"]), /invalid --technical-name/);
+  assert.throws(() => authorizeCli(write, ["objects", "views", "update", "--space", "MY_SPACE", "--technical-name", "../X", "--input", "{}"]), /invalid --technical-name/);
   assert.throws(() => authorizeCli(write, ["objects", "views", "update", "--space", "OTHER", "--technical-name", "X", "--input", "{}"]), /DSP_ALLOWED_WRITE_SPACES/);
-  assert.throws(() => authorizeCli(parsePolicy({}), ["objects", "views", "update", "--space", "AD_MCP", "--technical-name", "X", "--input", "{}"]), /write disabled/);
+  assert.throws(() => authorizeCli(parsePolicy({}), ["objects", "views", "update", "--space", "MY_SPACE", "--technical-name", "X", "--input", "{}"]), /write disabled/);
   // create keeps rejecting --technical-name, now with an actionable hint.
-  assert.throws(() => authorizeCli(write, ["objects", "views", "create", "--space", "AD_MCP", "--technical-name", "X", "--input", "{}"]), /create takes the object name from the payload.*update/);
-  const prefixed = parsePolicy({ DSP_ALLOW_WRITE: "true", DSP_ALLOWED_WRITE_SPACES: "AD_MCP", DSP_ALLOW_WRITE_OBJECT_PREFIXES: "EON_" });
-  authorizeCli(prefixed, ["objects", "views", "update", "--space", "AD_MCP", "--technical-name", "EON_V", "--input", "{}"]);
-  assert.throws(() => authorizeCli(prefixed, ["objects", "views", "update", "--space", "AD_MCP", "--technical-name", "OTHER", "--input", "{}"]), /PREFIXES/);
+  assert.throws(() => authorizeCli(write, ["objects", "views", "create", "--space", "MY_SPACE", "--technical-name", "X", "--input", "{}"]), /create takes the object name from the payload.*update/);
+  const prefixed = parsePolicy({ DSP_ALLOW_WRITE: "true", DSP_ALLOWED_WRITE_SPACES: "MY_SPACE", DSP_ALLOW_WRITE_OBJECT_PREFIXES: "ABC_" });
+  authorizeCli(prefixed, ["objects", "views", "update", "--space", "MY_SPACE", "--technical-name", "ABC_V", "--input", "{}"]);
+  assert.throws(() => authorizeCli(prefixed, ["objects", "views", "update", "--space", "MY_SPACE", "--technical-name", "OTHER", "--input", "{}"]), /PREFIXES/);
   // Folder updates use the folder name pattern.
-  authorizeCli(write, ["objects", "folders", "update", "--space", "AD_MCP", "--technical-name", "Folder_ABCDEFGH", "--input", "{}"]);
-  assert.throws(() => authorizeCli(write, ["objects", "folders", "update", "--space", "AD_MCP", "--technical-name", "X", "--input", "{}"]), /invalid --technical-name/);
+  authorizeCli(write, ["objects", "folders", "update", "--space", "MY_SPACE", "--technical-name", "Folder_ABCDEFGH", "--input", "{}"]);
+  assert.throws(() => authorizeCli(write, ["objects", "folders", "update", "--space", "MY_SPACE", "--technical-name", "X", "--input", "{}"]), /invalid --technical-name/);
 });
 
 test("update payload must define exactly the --technical-name object (no overwrite under a wrong name)", () => {
-  const args = (name, payload, type = "views") => authorizeCli(write, ["objects", type, "update", "--space", "AD_MCP", "--technical-name", name, "--input", JSON.stringify(payload)]);
+  const args = (name, payload, type = "views") => authorizeCli(write, ["objects", type, "update", "--space", "MY_SPACE", "--technical-name", name, "--input", JSON.stringify(payload)]);
   assert.deepEqual(JSON.parse(checkedObjectPayload(write, args("V_A", view("V_A")), process.cwd())), view("V_A"));
   assert.throws(() => checkedObjectPayload(write, args("V_A", view("V_B")), process.cwd()), /not defined in the payload root 'definitions' \(found: V_B\)/);
   const rf = { replicationflows: { RF_A: { kind: "sap.dis.replicationflow", contents: { replicationTasks: [] } } } };
@@ -88,20 +88,20 @@ test("update payload must define exactly the --technical-name object (no overwri
 });
 
 test("DSP_PROTECTED_OBJECT_PREFIXES blocks update/delete/move and payloads that would write protected objects", () => {
-  assert.deepEqual(guarded.protectedObjectPrefixes, ["LIEKEN_"]);
+  assert.deepEqual(guarded.protectedObjectPrefixes, ["MY_"]);
   assert.deepEqual(parsePolicy({}).protectedObjectPrefixes, []);
   assert.throws(() => parsePolicy({ DSP_PROTECTED_OBJECT_PREFIXES: "*" }));
   for (const action of ["update", "delete", "move-to-folder"]) {
-    const extra = action === "update" ? ["--input", JSON.stringify(view("LIEKEN_R_AM"))] : [];
-    assert.throws(() => authorizeCli(guarded, ["objects", "views", action, "--space", "AD_MCP", "--technical-name", "LIEKEN_R_AM", ...extra]), /protected by DSP_PROTECTED_OBJECT_PREFIXES/);
+    const extra = action === "update" ? ["--input", JSON.stringify(view("MY_R_AM"))] : [];
+    assert.throws(() => authorizeCli(guarded, ["objects", "views", action, "--space", "MY_SPACE", "--technical-name", "MY_R_AM", ...extra]), /protected by DSP_PROTECTED_OBJECT_PREFIXES/);
   }
-  authorizeCli(guarded, ["objects", "views", "read", "--space", "AD_MCP", "--technical-name", "LIEKEN_R_AM"]);
-  const create = (payload, type = "views") => checkedObjectPayload(guarded, authorizeCli(guarded, ["objects", type, "create", "--space", "AD_MCP", "--input", JSON.stringify(payload)]), process.cwd());
-  assert.throws(() => create(view("LIEKEN_H_X")), /protected/);
+  authorizeCli(guarded, ["objects", "views", "read", "--space", "MY_SPACE", "--technical-name", "MY_R_AM"]);
+  const create = (payload, type = "views") => checkedObjectPayload(guarded, authorizeCli(guarded, ["objects", type, "create", "--space", "MY_SPACE", "--input", JSON.stringify(payload)]), process.cwd());
+  assert.throws(() => create(view("MY_H_X")), /protected/);
   assert.ok(create(view("AD_X")));
-  const rf = { replicationflows: { AD_RF: { kind: "sap.dis.replicationflow", contents: { replicationTasks: [{ name: "t", loadType: "INITIAL_ONLY", targetObject: { name: "LIEKEN_L_T" } }] } } } };
-  assert.deepEqual(payloadObjectNames(rf).sort(), ["AD_RF", "LIEKEN_L_T"]);
-  assert.throws(() => create(rf, "replication-flows"), /'LIEKEN_L_T' is protected/);
+  const rf = { replicationflows: { AA_RF: { kind: "sap.dis.replicationflow", contents: { replicationTasks: [{ name: "t", loadType: "INITIAL_ONLY", targetObject: { name: "MY_L_T" } }] } } } };
+  assert.deepEqual(payloadObjectNames(rf).sort(), ["AA_RF", "MY_L_T"]);
+  assert.throws(() => create(rf, "replication-flows"), /'MY_L_T' is protected/);
 });
 
 test("tenants.json policy.protectedObjectPrefixes maps to the protection list", async () => {
@@ -109,9 +109,9 @@ test("tenants.json policy.protectedObjectPrefixes maps to the protection list", 
   const tenant = buildTenant({
     id: "t1", tenantUrl: "https://t1.example.invalid",
     oauth: { clientId: "c", clientSecretRef: "env:X", authorizeUrl: "https://t1.example.invalid/a", tokenUrl: "https://t1.example.invalid/t" },
-    policy: { allowWrite: true, writeSpaces: ["DEV"], protectedObjectPrefixes: ["LIEKEN_"] },
+    policy: { allowWrite: true, writeSpaces: ["DEV"], protectedObjectPrefixes: ["MY_"] },
   }, work);
-  assert.deepEqual(tenant.policy.protectedObjectPrefixes, ["LIEKEN_"]);
+  assert.deepEqual(tenant.policy.protectedObjectPrefixes, ["MY_"]);
 });
 
 test("failure hints explain that create is not an upsert", () => {
@@ -149,7 +149,7 @@ const amPayload = (withMapping) => ({
 });
 
 test("analytic model create/update payloads are validated before the CLI runs (warn by default, block on request)", () => {
-  const args = (p) => ["objects", "analytic-models", "create", "--space", "AD_MCP", "--input", JSON.stringify(p)];
+  const args = (p) => ["objects", "analytic-models", "create", "--space", "MY_SPACE", "--input", JSON.stringify(p)];
   const bad = objectPayloadPreChecks(args(amPayload(false)), process.cwd(), undefined);
   assert.ok(bad.warnings.some((w) => /no mapping attribute found for dimension "0"/.test(w) && /usedForDimensionSourceKey/.test(w)));
   assert.deepEqual(objectPayloadPreChecks(args(amPayload(true)), process.cwd(), undefined).warnings, []);
@@ -170,10 +170,10 @@ const rfPayload = { replicationflows: { RF_A: { kind: "sap.dis.replicationflow",
 
 test("replication flow create warns about isNew targets and reports missing target tables after the save (#1)", async () => {
   setState({
-    "replication-flows create": { stdout: "Saved and deployed 'RF_A' in 'AD_MCP'" },
+    "replication-flows create": { stdout: "Saved and deployed 'RF_A' in 'MY_SPACE'" },
     "local-tables list": { stdout: [{ technicalName: "T_EXISTS" }] },
   });
-  const r = await datasphereCliRun({ args: ["objects", "replication-flows", "create", "--space", "AD_MCP", "--input", JSON.stringify(rfPayload)] });
+  const r = await datasphereCliRun({ args: ["objects", "replication-flows", "create", "--space", "MY_SPACE", "--input", JSON.stringify(rfPayload)] });
   assert.equal(r.ok, true);
   assert.ok(r.warnings.some((w) => /metadata.isNew: true \(T_EXISTS, T_MISSING\)/.test(w)));
   assert.deepEqual(r.post_checks.replication_targets.missing, ["T_MISSING"]);
@@ -183,7 +183,7 @@ test("replication flow create warns about isNew targets and reports missing targ
 
 // ── update_object end-to-end against the fake CLI ─────────────────────────
 
-const base = { objectType: "views", spaceId: "AD_MCP", technicalName: "V_A", payload: JSON.stringify(view("V_A")), confirmOverwrite: true };
+const base = { objectType: "views", spaceId: "MY_SPACE", technicalName: "V_A", payload: JSON.stringify(view("V_A")), confirmOverwrite: true };
 
 test("update_object needs confirm_overwrite and a matching payload before any CLI call", async () => {
   setState({});
@@ -193,7 +193,7 @@ test("update_object needs confirm_overwrite and a matching payload before any CL
   await assert.rejects(() => ops.updateObject({ ...base, objectType: "folders" }), /Unsupported object_type/);
   config.policy = guarded;
   try {
-    await assert.rejects(() => ops.updateObject({ ...base, technicalName: "LIEKEN_V", payload: JSON.stringify(view("LIEKEN_V")) }), /protected/);
+    await assert.rejects(() => ops.updateObject({ ...base, technicalName: "MY_V", payload: JSON.stringify(view("MY_V")) }), /protected/);
   } finally { config.policy = write; }
   assert.deepEqual(calls(), []);
 });
@@ -201,18 +201,18 @@ test("update_object needs confirm_overwrite and a matching payload before any CL
 test("update_object reads, updates with --technical-name and reads back (#2, #23)", async () => {
   setState({
     "views read V_A": { stdout: view("V_A", { _meta: { modificationDate: "2026-12-13T13:41:06Z", deploymentDate: "2026-12-13T13:41:18Z" } }) },
-    "views update V_A": { stdout: "Saved and deployed 'V_A' in 'AD_MCP'" },
+    "views update V_A": { stdout: "Saved and deployed 'V_A' in 'MY_SPACE'" },
   });
-  const r = await ops.updateObject({ ...base, noDeploy: true, folder: "Folder_LIEKENRE" });
+  const r = await ops.updateObject({ ...base, noDeploy: true, folder: "Folder_MYFOLDER" });
   assert.equal(r.ok, true);
   assert.equal(r.operation, "update");
   assert.deepEqual(actions(), ["views read V_A", "views update V_A", "views read V_A"]);
   const update = calls()[1];
   assert.ok(update.args.includes("--no-deploy"));
   assert.ok(update.args.includes("--file-path"), "payload goes through the checked snapshot");
-  assert.equal(update.payload.definitions.V_A._meta.dependencies.folderAssignment, "Folder_LIEKENRE");
+  assert.equal(update.payload.definitions.V_A._meta.dependencies.folderAssignment, "Folder_MYFOLDER");
   assert.equal(r.before.deployment_date, "2026-12-13T13:41:18Z");
-  assert.ok(r.warnings.some((w) => /Folder_LIEKENRE was sent.*read-back shows no folder/.test(w)));
+  assert.ok(r.warnings.some((w) => /Folder_MYFOLDER was sent.*read-back shows no folder/.test(w)));
 });
 
 test("update_object refuses missing objects unless upsert, then uses create (#3)", async () => {
@@ -249,14 +249,14 @@ test("update_object blocks analytic models with Data Builder validation errors (
 test("read_object omits editorSettings and reports dates; deploy status combines list status and dates", async () => {
   const big = { ...view("V_G"), editorSettings: { V_G: { editor: { default: "GRAPHICALVIEWBUILDER" }, uiModel: JSON.stringify({ x: "y".repeat(5000), modificationDate: "2026-12-13T14:00:00Z", deploymentDate: "2026-12-13T13:00:00Z" }) } } };
   setState({ "views read V_G": { stdout: big }, "views list": { stdout: [{ technicalName: "V_G", status: "Changes to Deploy" }] } });
-  const r = await ops.readObject({ objectType: "views", spaceId: "AD_MCP", technicalName: "V_G" });
+  const r = await ops.readObject({ objectType: "views", spaceId: "MY_SPACE", technicalName: "V_G" });
   assert.equal(r.object.editorSettings, undefined);
   assert.ok(r.omitted.editorSettings.chars > 5000);
   assert.ok(r.returned_chars < 500);
   assert.equal(r.deployment.changes_not_deployed, true);
-  const summary = await ops.readObject({ objectType: "views", spaceId: "AD_MCP", technicalName: "V_G", omitEditorSettings: false, maxChars: 1000 });
+  const summary = await ops.readObject({ objectType: "views", spaceId: "MY_SPACE", technicalName: "V_G", omitEditorSettings: false, maxChars: 1000 });
   assert.ok(summary.summary.definitions.V_G.elements.includes("ID"));
-  const status = await ops.objectDeployStatus({ spaceId: "AD_MCP", objectType: "views", technicalNames: ["V_G", "V_NONE"] });
+  const status = await ops.objectDeployStatus({ spaceId: "MY_SPACE", objectType: "views", technicalNames: ["V_G", "V_NONE"] });
   assert.equal(status.objects[0].status, "Changes to Deploy");
   assert.equal(status.objects[0].needs_attention, true);
   assert.equal(status.objects[0].changes_not_deployed, true);

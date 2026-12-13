@@ -23,3 +23,4 @@ EnvFiles/
 # Multi-tenant: per-tenant token files and the local tenant registry (no secrets, but environment-specific)
 .token.*.json
 /tenants.json
+test-scenarios/
