@@ -23,7 +23,7 @@ npm run test:http      # HTTP transport and per-user identity only
 npm run test:tenants   # tenant registry and request context only
 ```
 
-The suite contains about 170 tests in `scripts/*.test.mjs`. They run **offline**: the CLI is replaced by a fake process, and HTTP is mocked or served locally. They make no tenant changes. Coverage includes:
+The suite contains 177 tests in `scripts/*.test.mjs`. They run **offline**: the CLI is replaced by a fake process, and HTTP is mocked or served locally. They make no tenant changes. Coverage includes:
 
 | Test file | Area |
 |---|---|

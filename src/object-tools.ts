@@ -89,8 +89,11 @@ export function deploymentInfo(payload: unknown): Record<string, unknown> {
   const found = new globalThis.Map<string, string[]>();
   const note = (key: string, value: unknown) => {
     if (typeof value !== "string" && typeof value !== "number") return;
+    // uiModel placeholders (modificationDate: 0 in CLI-created views) are not dates; Date.parse("0") would be year 2000.
+    const t = toTime(String(value).trim());
+    if (t === undefined || t <= 0) return;
     const list = found.get(key) ?? [];
-    list.push(String(value));
+    list.push(String(value).trim());
     found.set(key, list);
   };
   const walk = (node: unknown, depth: number) => {
@@ -121,16 +124,35 @@ export function deploymentInfo(payload: unknown): Record<string, unknown> {
   const deployment = latest("deploymentDate") ?? latest("deployedAt");
   const mt = modification ? toTime(modification) : undefined;
   const dt = deployment ? toTime(deployment) : undefined;
+  const iso = (t: number | undefined) => (t === undefined ? null : new Date(t).toISOString());
   return {
-    modification_date: modification ?? null,
-    deployment_date: deployment ?? null,
+    modification_date: iso(mt),
+    deployment_date: iso(dt),
     changes_not_deployed: mt !== undefined && dt !== undefined ? mt > dt + 60_000 : null,
-    never_deployed: modification !== undefined && deployment === undefined ? true : null,
+    never_deployed: mt !== undefined && dt === undefined ? true : null,
+    dates_available: mt !== undefined || dt !== undefined,
   };
 }
 
+/**
+ * Interpret the repository status of `objects <type> list --select technicalName,status`.
+ * Observed values (CLI 2026.22): "Deployed", "LocalChangesToDeploy" (saved with --no-deploy / unsaved deploy).
+ * Unknown values are reported as needing attention rather than guessed.
+ */
+export function interpretRepositoryStatus(status: unknown): { deployed: boolean | null; changes_not_deployed: boolean | null; needs_attention: boolean | null } {
+  if (typeof status !== "string" || !status.trim()) return { deployed: null, changes_not_deployed: null, needs_attention: null };
+  const s = status.replace(/[\s_-]/g, "").toLowerCase();
+  if (s === "deployed") return { deployed: true, changes_not_deployed: false, needs_attention: false };
+  if (s.includes("changestodeploy")) return { deployed: true, changes_not_deployed: true, needs_attention: true };
+  if (s.includes("notdeployed")) return { deployed: false, changes_not_deployed: true, needs_attention: true };
+  return { deployed: null, changes_not_deployed: null, needs_attention: true };
+}
+
+/** Epoch seconds/milliseconds or an ISO-like date string -> epoch ms; numeric strings of other lengths are not dates. */
 function toTime(value: string): number | undefined {
-  if (/^\d{10,13}$/.test(value)) return Number(value.length === 10 ? Number(value) * 1000 : value);
+  if (/^\d{10}$/.test(value)) return Number(value) * 1000;
+  if (/^\d{13}$/.test(value)) return Number(value);
+  if (/^\d+$/.test(value) || !/^\d{4}-\d{2}-\d{2}/.test(value)) return undefined;
   const t = Date.parse(value);
   return Number.isNaN(t) ? undefined : t;
 }

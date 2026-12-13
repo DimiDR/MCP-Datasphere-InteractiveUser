@@ -140,6 +140,6 @@ Events: `server_start`, `tool_call_start`, `tool_call_end`, `auth_failed`, `auth
 ## Known limits of the server mode
 
 - SAML 2.0 bearer assertion (API Access client) as an alternative per-user flow is **not** implemented.
-- The CLI is still started as one process per call. A direct REST implementation of the CLI commands is not part of 2.3.0.
+- The CLI is still started as one process per call. A direct REST implementation of the CLI commands is not part of 2.3.1.
 - Whether the CLI covers every command with an access token alone (the documented minimal secrets file), and whether SSO at `/connect` works without a password prompt, must be confirmed with real users in the target tenant. As a fallback in stdio only, use `DSP_CLI_SECRETS_MODE=full`.
 - `mta.yaml` and `manifest.yml` are templates. The IAS configuration (group attribute, redirect URIs of the MCP clients) depends on the landscape.

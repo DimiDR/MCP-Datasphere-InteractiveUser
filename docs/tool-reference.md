@@ -1,6 +1,6 @@
 # Tool reference
 
-Version 2.3.0 registers **61 tools**. This page lists every tool with its purpose, its parameters and a short example. Parameter names, types, limits and defaults are taken from the tool registrations in `src/tools.ts`, and scopes from `src/tool-policy.ts`.
+Version 2.3.1 registers **61 tools**. This page lists every tool with its purpose, its parameters and a short example. Parameter names, types, limits and defaults are taken from the tool registrations in `src/tools.ts`, and scopes from `src/tool-policy.ts`.
 
 Conventions:
 
@@ -206,7 +206,7 @@ Scope `read`. **First choice** for technical table names, including tables that 
 | `skip` | integer ≥ 0 | no | `0` | Offset (`next_skip`) |
 
 #### `read_object`
-Scope `read`. Reads an object definition (`objects <type> read`) in compact form. `editorSettings` (graphical view `uiModel`, often 0.3–1.5 MB) are omitted by default and replaced by their size. If the result is still longer than `max_chars`, only a structural summary is returned. Includes the modification and deployment dates found in the export.
+Scope `read`. Reads an object definition (`objects <type> read`) in compact form. `editorSettings` (graphical view `uiModel`, often 0.3–1.5 MB) are omitted by default and replaced by their size. If the result is still longer than `max_chars`, only a structural summary is returned. Includes the modification and deployment dates found in the export (ISO timestamps; placeholders such as `modificationDate: 0` are ignored; SQL views and local tables have none, `dates_available: false`).
 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
@@ -299,9 +299,11 @@ Scope `write`. Changes an **existing** object non-interactively with `objects <t
 | `no_deploy` | boolean | no | `false` | Save without deployment (`--no-deploy`) |
 | `validate` | boolean | no | `true` | Analytic models: run the `validate_analytic_model` checks first |
 | `allow_validation_errors` | boolean | no | `false` | Send even if the validation reports errors |
-| `folder` | `Folder_XXXXXXXX` | no | – | Sets `_meta.dependencies.folderAssignment`. The read-back shows whether SAP kept it |
+| `folder` | `Folder_XXXXXXXX` | no | – | Sets `_meta.dependencies.folderAssignment`. The read-back shows whether SAP kept it. Without `folder` (and without `_meta` in the payload) the current folder assignment stays unchanged |
 
-Sequence: safeguards (write switch, Space, prefixes, protected prefixes) → payload name check → existence check (or create with `upsert`) → analytic model validation (blocks on errors) → save → read-back with before/after modification and deployment dates, folder result and replication target check.
+Sequence: safeguards (write switch, Space, prefixes, protected prefixes) → payload name check → existence check (or create with `upsert`) → analytic model validation (blocks on errors) → save → read-back with `before`/`after`, folder result and replication target check.
+
+`before` and `after` contain the repository status of the CLI list (`status`: `Deployed`, or `LocalChangesToDeploy` = saved but not deployed, e.g. with `no_deploy`), `changes_not_deployed` derived from it, and `modification_date`/`deployment_date`/`dates_available` from the export. SQL views and local tables carry no timestamps (`dates_available: false`). Confirmed live: `confirm_overwrite` missing or `false` is rejected; an update with `folder` keeps the folder; `upsert: true` creates new views including the folder.
 
 ```json
 {
@@ -364,7 +366,7 @@ Checks (see [architecture.md](architecture.md#analytic-models) for the modeling 
 
 - Analytic model type markers.
 - Every dimension has a mapping attribute (`usedForDimensionSourceKey`; otherwise the Data Builder reports "no mapping attribute found for dimension"), and foreign key text/annotations are present.
-- Dimensions with compound keys have `@ObjectModel.representativeKey`. Every key is mapped in the association `on` condition and exposed as an attribute (e.g. a controlling area or chart of accounts key).
+- Dimensions with compound keys have `@ObjectModel.representativeKey`. Every key is mapped in the association `on` condition and exposed as an attribute (e.g. a controlling area or chart of accounts key). Duplicated attributes of models built in the Data Builder (`<key>_<dimension>`, `duplicated: true`) are resolved to the fact column via `attributeMapping`, so they do not raise `AM_ASSOCIATION_COLUMN_MISSING` / `AM_COMPOUND_KEY_MAPPING_ATTRIBUTE_MISSING`.
 - Association column types match.
 - Generated time dimensions: `SAP.TIME.VIEW_DIMENSION_DAY` needs a `cds.Date` column. CALWEEK and CALMONTH are attributes of the DAY dimension (the CALWEEK rule is a documented heuristic).
 - Measures exist and are measures in the fact source; no column is mapped twice.
@@ -428,7 +430,13 @@ The monitoring tools use the Tasks, Replication Flow and Connections REST APIs o
 ### Deploy status
 
 #### `get_object_deploy_status`
-Scope `read`. Design-time vs. runtime check for up to 25 objects of one type. Returns the repository status from the CLI list (`Deployed`, `Changes to Deploy`, …), plus `modificationDate`/`deploymentDate` from the saved definition and `changes_not_deployed`. Unsaved editor drafts are invisible to every API.
+Scope `read`. Design-time vs. runtime check for up to 25 objects of one type. Returns per object:
+
+- `exists` and `status`: the repository status from `objects <type> list --select technicalName,status`. Observed values: `Deployed` and `LocalChangesToDeploy` (saved, not deployed).
+- `deployed`, `needs_attention`, `changes_not_deployed`: derived from the status (`Deployed` → deployed, nothing pending; `LocalChangesToDeploy` → deployed with pending changes). Unknown values set only `needs_attention: true`.
+- `modification_date`, `deployment_date` (ISO), `dates_available`, `never_deployed`: from the saved definition when `include_dates` is on. The CLI list offers only `technicalName` and `status`; SQL views and local tables have no timestamps (`dates_available: false`), graphical views may carry them in the `uiModel`. Placeholders such as `modificationDate: 0` are ignored. Dates fill `changes_not_deployed` only when the list has no status.
+
+With read prefixes active (`DSP_ALLOW_READ_OBJECT_PREFIXES`) the list runs without `--select`, so no status is returned (`note_status`). Unsaved editor drafts are invisible to every API.
 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
@@ -598,7 +606,7 @@ Scope `write`. Creates a folder, optionally nested (`objects folders create`). I
 |---|---|---|---|---|
 | `space_id` | string | yes | – | Space |
 | `business_name` | string 1–60 | yes | – | Display name |
-| `technical_name` | `Folder_` + 8 uppercase letters | no | derived from `business_name` | Technical name |
+| `technical_name` | `Folder_` + 8 uppercase letters (no digits) | no | derived from `business_name` | Technical name |
 | `parent_folder` | `Folder_XXXXXXXX` | no | Space root | Parent folder |
 
 ```json
@@ -606,7 +614,7 @@ Scope `write`. Creates a folder, optionally nested (`objects folders create`). I
 ```
 
 ### `move_objects_to_folder`
-Scope `write`. Moves objects or folders into a folder, or to the Space root (`objects <type> move-to-folder`). It changes only the repository folder: no save, no redeploy, no run. Write switch, write Spaces and write prefixes (for the moved objects) apply, and protected objects are refused. Returns per-object results; `isError` is set if any move failed.
+Scope `write`. Moves objects or folders into a folder, or to the Space root (`objects <type> move-to-folder`). It changes only the repository folder: no save, no redeploy, no run. Write switch, write Spaces and write prefixes (for the moved objects) apply, and protected objects are refused. Prefixes and `DSP_PROTECTED_OBJECT_PREFIXES` are checked for all objects before the first CLI call (including the read-only folder/type lookups); folder technical names in `objects` are exempt from the prefix check. Returns per-object results; `isError` is set if any move failed.
 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|

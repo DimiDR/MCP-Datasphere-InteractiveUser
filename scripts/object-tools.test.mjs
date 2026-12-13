@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  buildTablePreviewView, compactObjectExport, deploymentInfo, parseCsv, replicationIsNewWarning, replicationTargets, validateCsvForTable,
+  buildTablePreviewView, compactObjectExport, deploymentInfo, interpretRepositoryStatus, parseCsv, replicationIsNewWarning, replicationTargets, validateCsvForTable,
 } from "../dist/object-tools.js";
 
 const table = {
@@ -82,10 +82,36 @@ test("compact reads drop editorSettings; deployment info compares save and deplo
   assert.deepEqual(c.omitted.editorSettings.keys, ["V"]);
   assert.ok(c.original_chars > c.returned_chars + 900);
   assert.equal(compactObjectExport(exported, { omitEditorSettings: false }).object.editorSettings !== undefined, true);
-  assert.deepEqual(deploymentInfo(exported), { modification_date: "2026-12-13T13:41:06Z", deployment_date: "2026-12-13T13:41:18Z", changes_not_deployed: false, never_deployed: null });
+  assert.deepEqual(deploymentInfo(exported), { modification_date: "2026-12-13T13:41:06.000Z", deployment_date: "2026-12-13T13:41:18.000Z", changes_not_deployed: false, never_deployed: null, dates_available: true });
   const changed = { editorSettings: { V: { uiModel: JSON.stringify({ a: "b".repeat(60), modificationDate: "2026-12-13T15:00:00Z", deploymentDate: "2026-12-13T13:00:00Z" }) } } };
   assert.equal(deploymentInfo(changed).changes_not_deployed, true);
   assert.equal(deploymentInfo({ x: { modificationDate: "2026-12-13T15:00:00Z" } }).never_deployed, true);
+});
+
+test("deployment info ignores uiModel 0 placeholders, normalizes epoch ms and reports missing dates (live CLI 2026.22)", () => {
+  // Real Graphical View read: modificationDate 0 (placeholder), deploymentDate as epoch milliseconds string in uiModel.
+  const ui = (o) => ({ editorSettings: { V: { uiModel: JSON.stringify({ contents: { a: { name: "V", ...o, "#objectStatus": 0 } }, pad: "p".repeat(60) }) } } });
+  const real = deploymentInfo(ui({ modificationDate: 0, deploymentDate: 1778654808000 }));
+  assert.equal(real.modification_date, null);
+  assert.equal(real.deployment_date, new Date(1778654808000).toISOString());
+  assert.equal(real.changes_not_deployed, null);
+  assert.equal(real.dates_available, true);
+  assert.deepEqual(deploymentInfo(ui({ modificationDate: 0, deploymentDate: 0 })), { modification_date: null, deployment_date: null, changes_not_deployed: null, never_deployed: null, dates_available: false });
+  // SQL views / local tables: the CLI read export has no dates at all.
+  const sqlView = { definitions: { V: { kind: "entity", elements: { ID: { type: "cds.Integer", key: true } }, _meta: { dependencies: { folderAssignment: null } } } } };
+  assert.equal(deploymentInfo(sqlView).dates_available, false);
+  assert.equal(deploymentInfo(sqlView).changes_not_deployed, null);
+  // epoch seconds and ms are equivalent
+  assert.equal(deploymentInfo({ a: { deploymentDate: "1778654808" } }).deployment_date, deploymentInfo({ a: { deploymentDate: 1778654808000 } }).deployment_date);
+});
+
+test("repository status strings of the CLI list are interpreted (observed: Deployed, LocalChangesToDeploy)", () => {
+  assert.deepEqual(interpretRepositoryStatus("Deployed"), { deployed: true, changes_not_deployed: false, needs_attention: false });
+  assert.deepEqual(interpretRepositoryStatus("LocalChangesToDeploy"), { deployed: true, changes_not_deployed: true, needs_attention: true });
+  assert.equal(interpretRepositoryStatus("Changes to Deploy").changes_not_deployed, true);
+  assert.deepEqual(interpretRepositoryStatus("NotDeployed"), { deployed: false, changes_not_deployed: true, needs_attention: true });
+  assert.deepEqual(interpretRepositoryStatus("SomethingNew"), { deployed: null, changes_not_deployed: null, needs_attention: true });
+  assert.deepEqual(interpretRepositoryStatus(null), { deployed: null, changes_not_deployed: null, needs_attention: null });
 });
 
 test("replication targets flagged isNew produce a warning (#1)", () => {

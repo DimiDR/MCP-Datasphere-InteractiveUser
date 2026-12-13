@@ -1,6 +1,6 @@
 # SAP Datasphere Interactive User MCP
 
-MCP server for SAP Datasphere that combines Interactive Usage OAuth, the consumption catalog and analytical/relational OData with a thin bridge to the official `datasphere` CLI. Version **2.3.0**. It runs over **stdio** for a single local user or as stateless **http-streamable** for multiple users and multiple tenants.
+MCP server for SAP Datasphere that combines Interactive Usage OAuth, the consumption catalog and analytical/relational OData with a thin bridge to the official `datasphere` CLI. Version **2.3.1**. It runs over **stdio** for a single local user or as stateless **http-streamable** for multiple users and multiple tenants.
 
 ## Operating modes
 
@@ -75,7 +75,7 @@ Notes: `DSP_ALLOW_READ` (default `true`) switches reads. `DSP_ALLOWED_OBJECT_PRE
 | **Auth & tenants** | `login_interactive`, `test_connection`, `auth_status`, automatic token refresh; several tenants via `tenants.json` |
 | **Catalog & OData** | Spaces, assets, `search_catalog`; analytical and relational `$metadata` and data queries with typed input parameters, `$select`/`$filter`/`$orderby`/`$top`/`$skip`/`$count`, `$apply` and `@odata.nextLink` paging; `count_relational_entity`; `list_table_names` (design-time table inventory) |
 | **Modeling objects, folders & connections** | Design-time object CRUD via `datasphere_cli_run` (incl. `logical-tables`, `packages`), folders (`list_folders`, `create_folder`, `move_objects_to_folder`), Space connections via REST and CLI, `prepare_object_copy` |
-| **Object lifecycle (2.3.0)** | `update_object` (non-interactive update of existing objects with `confirm_overwrite`, optional upsert, folder, read-back), `read_object` (compact read without `editorSettings`), `validate_analytic_model` (mapping attributes, representative/compound keys, time dimensions, measures), `get_object_deploy_status` (saved vs deployed), `validate_csv_for_local_table` (CSV pre-check incl. empty string → NULL), `prepare_table_preview_view` (consumable preview view over a local table). Replication flow saves report target tables flagged `isNew` that were not created. Status of the 24 tracked limitations: [docs/known-limitations.md](docs/known-limitations.md) |
+| **Object lifecycle (2.3.0)** | `update_object` (non-interactive update of existing objects with `confirm_overwrite`, optional upsert, folder, read-back), `read_object` (compact read without `editorSettings`), `validate_analytic_model` (mapping attributes, representative/compound keys, time dimensions, measures), `get_object_deploy_status` (repository status `Deployed` / `LocalChangesToDeploy` = saved but not deployed), `validate_csv_for_local_table` (CSV pre-check incl. empty string → NULL), `prepare_table_preview_view` (consumable preview view over a local table). Replication flow saves report target tables flagged `isNew` that were not created. Status of the 24 tracked limitations: [docs/known-limitations.md](docs/known-limitations.md) |
 | **Extended CLI** | All **246** commands of CLI discovery 2026.24 via `datasphere_cli_run`. The 123 commands added in 2.2.0 (`users`, `global-roles`, `scoped-roles`, `dbusers`, Space lifecycle, `marketplace`, `tasks`, `job-status`, `workload`, …) are locked unless `DSP_ALLOW_EXTENDED_CLI=true`. `login`, `logout`, `config` and `help` stay blocked. Since 2.2.1 a missing required option is rejected immediately instead of hanging on an interactive prompt |
 | **Monitoring, tasks & consent** | Task logs, replication flow list/status/run details, `get_space_runs_in_window`, `get_task_consent`, connections, certificates and users (SCIM) via REST; task chain and replication flow control (needs `DSP_ALLOW_WRITE=true`). Consent is never granted by the MCP |
 | **Safeguards** | Read/write/delete switches, write Spaces, object-name prefixes, replication flow delta interval guard (`DSP_MIN_DELTA_INTERVAL_SECONDS`, default 3600), private CLI cache home (`DSP_CLI_HOME`); on top of, not instead of, SAP permissions |
@@ -115,4 +115,4 @@ npm run build
 npm test
 ```
 
-`npm test` builds the project and runs the offline tests (about 170 tests). Details: [docs/development.md](docs/development.md). They make no tenant changes. `npx tsx scripts/smoke-cli.ts` is a manual read-only check against a real tenant.
+`npm test` builds the project and runs the offline tests (177 tests). Details: [docs/development.md](docs/development.md). They make no tenant changes. `npx tsx scripts/smoke-cli.ts` is a manual read-only check against a real tenant.

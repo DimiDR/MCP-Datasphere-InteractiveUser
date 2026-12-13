@@ -1,6 +1,6 @@
 # Getting started
 
-This guide covers installation, OAuth setup, the local (stdio) and server (HTTP) modes, MCP client configuration and the complete list of environment variables for version 2.3.0.
+This guide covers installation, OAuth setup, the local (stdio) and server (HTTP) modes, MCP client configuration and the complete list of environment variables for version 2.3.1.
 
 - [Requirements](#requirements)
 - [Installation](#installation)

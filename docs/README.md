@@ -1,6 +1,6 @@
 # Documentation
 
-Documentation for **SAP Datasphere Interactive User MCP**, version 2.3.0.
+Documentation for **SAP Datasphere Interactive User MCP**, version 2.3.1.
 
 ## Start here
 
@@ -23,7 +23,7 @@ Documentation for **SAP Datasphere Interactive User MCP**, version 2.3.0.
 | Document | What it covers |
 |---|---|
 | [development.md](development.md) | Build, tests, adding tools, release checklist |
-| [CHANGELOG.md](CHANGELOG.md) | Version history up to 2.3.0 |
+| [CHANGELOG.md](CHANGELOG.md) | Version history up to 2.3.1 |
 
 ## Related files in the repository
 

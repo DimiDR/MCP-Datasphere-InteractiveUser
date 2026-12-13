@@ -204,10 +204,11 @@ Folders are managed through the official CLI commands from the tenant discovery 
 
 Rules:
 
-- Technical name: `Folder_` + exactly 8 uppercase letters, unique in the Space. Business name: at most 60 characters.
+- Technical name: `Folder_` + exactly 8 uppercase letters (A–Z, no digits), unique in the Space. Business name: at most 60 characters.
 - Create payload: `{"Folder_ABCDEFGH": {"_kind": "sap.repo.folder", "_folderProperties": {"name": "Project A"}}}`. For a subfolder, add `"parent": "Folder_PARENTXX"` to `_folderProperties`.
 - `move-to-folder` without `--folder` moves the object to the Space root. A move changes only the folder: the definition stays identical, there is no redeploy, and no flow is started.
 - The assignment is visible in every export under `<root>.<object>._meta.dependencies.folderAssignment`. It is changed by `move-to-folder`, not by editing `_meta`.
+- Confirmed live (2.3.1): an `update` with a `folderAssignment` keeps the folder; an `update` without `_meta` leaves the assignment unchanged; a `create` with a `folderAssignment` to a folder that does not exist is saved **without an error**, and the folder is `null` afterwards.
 - `move-to-folder` exists for `remote-tables`, `local-tables`, `er-models`, `views`, `task-chains`, `data-flows`, `replication-flows`, `transformation-flows`, `business-entities`, `ontologies` and `folders`. **Analytic models, fact models and other types have no move command.** For them, `update_object` with `folder` sets `folderAssignment` and the read-back reports whether SAP kept it; otherwise use the Data Builder's *Move to Folder* action.
 - The MCP keeps its own CLI cache home with the current discovery document. A global CLI with an older cache may not show `objects folders` at all.
 
@@ -260,7 +261,7 @@ The result `status: "PREPARED"`, `tenant_modified: false` is not a claim of crea
 
 ## Design decisions
 
-These decisions come from the multi-user redesign (2.0.0) and still hold in 2.3.0:
+These decisions come from the multi-user redesign (2.0.0) and still hold in 2.3.1:
 
 - **One codebase, two transports.** stdio stays the backward-compatible single-user mode; HTTP is stateless (a fresh MCP server per request, no sessions).
 - **Two identity layers.** Layer A: MCP client → server (IAS/OIDC, API keys, optional XSUAA scopes). Layer B: server → Datasphere (per-user Interactive Usage token, Authorization Code with PKCE, bound to the MCP principal by email).

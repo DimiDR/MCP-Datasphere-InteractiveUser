@@ -14,6 +14,38 @@ The package version stayed at 1.3.0 during that period, so those entries are gro
   Cursor setup, interactive login, knowledge base map, object preparation, folder analysis, multi-user plan
   and operations guide, limitation status) were merged into these guides and removed. No code changes.
 
+## [2.3.1] - 2026-12-13
+
+Fixes from the live test of the 2.3.0 features against a sandbox tenant (CLI 2026.22). 61 tools.
+
+### Fixed
+- **`get_object_deploy_status` / `update_object`: real status values.** The CLI list returns `Deployed` and
+  `LocalChangesToDeploy` (saved, not deployed; e.g. after `--no-deploy`), not "Changes to Deploy". `deployed`,
+  `needs_attention` and `changes_not_deployed` are now derived from the status (unknown values: only
+  `needs_attention`). `update_object` additionally reports the repository status in `before`/`after` (one list query
+  before and one after the save).
+- **No more bogus timestamps.** The CLI list only knows the fields `technicalName` and `status`; the read export of
+  SQL views and local tables contains no modification/deployment dates. New field `dates_available`. Placeholders
+  `modificationDate: 0` in the `uiModel` were previously treated as a date (`Date.parse("0")` = year 2000, resulting in
+  `changes_not_deployed: false`); they are now ignored, and epoch values are returned as ISO timestamps.
+- **`validate_analytic_model`: no false positives for models built in the Data Builder.** The association of an
+  analytic model refers to model elements; duplicated attributes (e.g. `<key>_<dimension>`, `duplicated: true`) point
+  to the fact column via `attributeMapping`. These names are now resolved instead of reporting
+  `AM_ASSOCIATION_COLUMN_MISSING` / `AM_COMPOUND_KEY_MAPPING_ATTRIBUTE_MISSING`.
+- **`move_objects_to_folder`** checks the write prefixes and `DSP_PROTECTED_OBJECT_PREFIXES` for all objects before the
+  first CLI call (previously folder/type lookups ran first; nothing was written then either).
+- CLI failure hints: the notice "installation is outdated … to update" triggered the `update` hint on a failed `read`.
+  Command-specific hints now check the CLI command and ignore the outdated notice.
+
+### Confirmed live (no change needed)
+- `update_object`: rejected without `confirm_overwrite` or with `confirm_overwrite: false`; an update with `folder` keeps
+  the folder; an update without `_meta` leaves the folder assignment unchanged; `upsert: true` creates new views
+  including the folder.
+- `prepare_table_preview_view`: the generated view deploys and is readable through the consumption API.
+- `create` with a `folderAssignment` to a non-existent folder is saved by SAP without an error; the folder is `null`
+  afterwards. Folder technical names: `Folder_` + 8 uppercase letters (no digits).
+- Tests: 177.
+
 ## [2.3.0] - 2026-12-13
 
 Updating existing objects (`update`), Analytic Model validation before deployment, and diagnostic tools.

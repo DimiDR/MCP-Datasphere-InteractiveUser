@@ -49,7 +49,7 @@ Consumption requests use `Authorization: Bearer <token>`, `Accept: application/j
 |---|---|
 | `datasphere_cli_status` cannot find the CLI | Install `@sap/datasphere-cli` globally or set `DSP_CLI_PATH` to `…/@sap/datasphere-cli/terminal.js` |
 | 401 or "Failed to initialize the local CLI cache" | Usually a stale global `datasphere login`. The MCP uses a private CLI home (`DSP_CLI_HOME`) and removes cached secrets before every call; do not set `DSP_CLI_HOME=global`. Run `login_interactive` if the MCP token itself expired |
-| "Your local CLI installation is outdated" | Harmless notice; it is moved to `cli_notices`. Update with `npm install -g @sap/datasphere-cli@latest` |
+| "Your local CLI installation is outdated" | Harmless notice; it is moved to `cli_notices` and does not trigger command-specific hints (e.g. no `update` hint on a failed `read`). Update with `npm install -g @sap/datasphere-cli@latest` |
 | Command rejected as unknown by the CLI | The tenant's discovery document does not offer it, or the CLI cache is old. The runner retries once after `config cache init` |
 | `interactive_prompt` in the result | The CLI asked for a missing option on stdin. The call was stopped instead of hanging; add the option it asks for |
 | `Missing required option(s) for '…'` | Static check of extended commands; add the option |
@@ -69,7 +69,7 @@ Messages starting with `Safeguard:` come from the MCP, not from SAP. Nothing was
 | `write disabled by DSP_ALLOW_WRITE` | Set `DSP_ALLOW_WRITE=true` (or `policy.allowWrite`) |
 | `Space 'X' is not in DSP_ALLOWED_WRITE_SPACES` | Add the exact Space ID |
 | `does not match DSP_ALLOW_WRITE_OBJECT_PREFIXES` | Rename the object, or adjust the prefixes. Every name in the payload must match |
-| `is protected by DSP_PROTECTED_OBJECT_PREFIXES` | Intentional. Change the object in the Data Builder or remove the prefix |
+| `is protected by DSP_PROTECTED_OBJECT_PREFIXES` | Intentional. Change the object in the Data Builder or remove the prefix. `move_objects_to_folder` checks prefixes and protection for all listed objects before the first CLI call, so one protected object rejects the whole request |
 | `update requires --technical-name` | Add `--technical-name <existing name>`, or use `update_object` |
 | `create takes the object name from the payload` | Remove `--technical-name` from `create` |
 | `delta … below DSP_MIN_DELTA_INTERVAL_SECONDS` | Set `deltaCheckInterval` ≥ the minimum (default 3600) and `deltaLoadTrigger: ON_DELTA_INTERVAL`, or use `INITIAL_ONLY` |
@@ -106,10 +106,12 @@ Counts: `count_relational_entity` reports `availability: unavailable` when the b
 `create`/`update` save **and deploy** unless `--no-deploy`. A Data Builder change can be:
 
 1. **unsaved** (an editor draft): invisible to every API;
-2. **saved but not deployed**: `get_object_deploy_status` shows `Changes to Deploy` and `changes_not_deployed: true` (modification date after deployment date);
-3. **deployed**: status `Deployed`. Only now do consumption queries see the change.
+2. **saved but not deployed**: `get_object_deploy_status` shows status `LocalChangesToDeploy` with `changes_not_deployed: true` and `needs_attention: true` (e.g. after `--no-deploy`);
+3. **deployed**: status `Deployed` (`deployed: true`, `changes_not_deployed: false`). Only now do consumption queries see the change.
 
-After a write through the MCP, check `get_object_deploy_status` or the read-back of `update_object` (before/after dates) instead of trusting the save message. A deployed object can still be wrong (empty view, inflated measures); verify with a query.
+The status of the CLI list is authoritative. Unknown status values are reported with `needs_attention: true` only, not guessed. Modification/deployment dates are a fallback: the CLI list offers only `technicalName` and `status`, and the read export of SQL views and local tables has no timestamps (`dates_available: false`). Graphical views may carry dates in `editorSettings.uiModel`; placeholder values such as `modificationDate: 0` are ignored, real values are returned as ISO timestamps. With active read prefixes (`DSP_ALLOW_READ_OBJECT_PREFIXES`) the list runs without `--select`, so no status is available (`note_status`).
+
+After a write through the MCP, check `get_object_deploy_status` or the read-back of `update_object` (`before`/`after` with repository status and dates) instead of trusting the save message. A deployed object can still be wrong (empty view, inflated measures); verify with a query.
 
 ## Analytic model rejected by the Data Builder
 
@@ -122,6 +124,8 @@ The CLI saves models that the Data Builder reports as invalid. Typical messages 
 | Compound key / representative key errors | Dimension with several keys: add `@ObjectModel.representativeKey` and map every key in the association |
 | Time dimension errors | `VIEW_DIMENSION_DAY` on a non-`cds.Date` column |
 | Deploy blocked | Unused standard variable; prefer filter variables |
+
+Models built in the Data Builder use duplicated attributes (e.g. `<key>_<dimension>`, `duplicated: true`) in the association `on` condition. Since 2.3.1, `validate_analytic_model` resolves them to the fact column via `attributeMapping`; an `AM_ASSOCIATION_COLUMN_MISSING` or `AM_COMPOUND_KEY_MAPPING_ATTRIBUTE_MISSING` finding for such a model therefore points to a real missing column.
 
 Run `validate_analytic_model` (with `space_id` so that sources are read), fix the findings and update with `update_object`. If a model was fixed manually in the Data Builder, add its prefix to `DSP_PROTECTED_OBJECT_PREFIXES` so that the MCP never overwrites it.
 

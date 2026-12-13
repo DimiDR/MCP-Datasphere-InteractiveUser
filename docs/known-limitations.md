@@ -1,6 +1,6 @@
 # Known limitations
 
-This page lists what the server cannot do in version 2.3.0, and why. Most limits come from SAP Datasphere itself: there is no CLI command or documented API for them. The MCP does not work around such gaps with undocumented UI endpoints. Where a partial remedy exists, it is named.
+This page lists what the server cannot do in version 2.3.1, and why. Most limits come from SAP Datasphere itself: there is no CLI command or documented API for them. The MCP does not work around such gaps with undocumented UI endpoints. Where a partial remedy exists, it is named.
 
 Status legend:
 
@@ -22,7 +22,7 @@ Status legend:
 | 5 | Browse source objects/columns of a connection (e.g. CDS views of a source system) | SAP-side | No CLI command and no documented REST API browses remote containers or columns |
 | 6 | Replication load type "Initial Only" | SAP-side | No verified enum value/template; values are not guessed. The delta guard accepts `INITIAL`/`INITIAL_ONLY` once a harvested template exists |
 | 7 | Count rows of local (landing) tables | Partial | The consumption API does not serve local tables. `prepare_table_preview_view` builds an exposed view to count/query instead |
-| 8 | Move an analytic model into a folder | Partial | No CLI `move-to-folder` for analytic models. `update_object` with `folder` sets `folderAssignment` and verifies by read-back; otherwise use the Data Builder |
+| 8 | Move an analytic model into a folder | Partial | No CLI `move-to-folder` for analytic models. `update_object` with `folder` sets `folderAssignment` and verifies by read-back; otherwise use the Data Builder. Confirmed live (2.3.1): the folder is kept on update, an update without `_meta` keeps the folder, and a non-existent folder in a create payload is silently dropped by SAP |
 | 9 | Generate the `uiModel` of graphical views | Open | Possible in the MCP (generator), not implemented. The missing-uiModel warning remains |
 | 10 | Very large object reads (uiModel) | Closed | `read_object` omits `editorSettings` (size reported), optional sections, summary fallback |
 | 11 | Design-time validation (analytic models, graphical views) | Partial | Analytic models: `validate_analytic_model` plus automatic checks (`DSP_AM_VALIDATION`). Graphical view canvas validation is not available (no SAP validate command) |
@@ -35,8 +35,8 @@ Status legend:
 | 18 | Write rows into local tables (CSV upload) | SAP-side | Neither the CLI nor a documented REST API writes table data. `validate_csv_for_local_table` pre-checks files for the UI upload |
 | 19 | Auxiliary measures still in `$metadata` | SAP-side | OData behavior; `validate_analytic_model` lists auxiliary measures |
 | 20 | CSV empty strings become NULL | Partial | SAP uploader behavior, now detected: the CSV check names affected columns and the NULL-tolerant filter; the preview view has `__STATE` flags |
-| 21 | Analytic models created via CLI fail Data Builder validation | Partial | Known error classes are blocked before the save (`update_object`) or warned about (`datasphere_cli_run`). `DSP_PROTECTED_OBJECT_PREFIXES` prevents overwriting hand-fixed models. This is not SAP's validator |
-| 22 | Design-time vs. runtime state | Partial | `get_object_deploy_status` (list status plus modification/deployment dates). Unsaved editor drafts are invisible to every API |
+| 21 | Analytic models created via CLI fail Data Builder validation | Partial | Known error classes are blocked before the save (`update_object`) or warned about (`datasphere_cli_run`). Duplicated attributes of models built in the Data Builder are resolved via `attributeMapping`, so they no longer cause false positives (2.3.1). `DSP_PROTECTED_OBJECT_PREFIXES` prevents overwriting hand-fixed models. This is not SAP's validator |
+| 22 | Design-time vs. runtime state | Partial | `get_object_deploy_status`: repository status of the CLI list (observed: `Deployed`, `LocalChangesToDeploy` = saved but not deployed) with `deployed`/`changes_not_deployed` derived from it (2.3.1). The CLI list only offers `technicalName,status`, and SQL views and local tables carry no timestamps (`dates_available: false`); graphical views may have them in the `uiModel`. Unsaved editor drafts are invisible to every API |
 | 23 | Update an existing view | Closed | Same fix as #2 |
 | 24 | Check a local table directly (NULL vs. empty) | Partial | `prepare_table_preview_view` with NULL/EMPTY/VALUE columns; direct reads remain SAP-side |
 
@@ -55,11 +55,13 @@ Totals: Closed 5, Partial 10, SAP-side 7, Open 2.
 - Analytic model **calculated measures** and parent-child hierarchies need a UI-harvested template. Restricted measures, filter variables and leveled hierarchies work.
 - **Graphical views** created without `uiModel` work at runtime, but show an empty canvas.
 - Unsaved Data Builder drafts are invisible.
+- **No save/deploy timestamps for SQL views and local tables.** The CLI list returns only `technicalName` and `status`, and their read export has no modification or deployment date (`dates_available: false`). Whether changes are deployed is taken from the repository status (`Deployed` / `LocalChangesToDeploy`).
 - A view without a `query` block cannot be repaired with `update`; delete and recreate it.
 
 ## Folders
 
 - Analytic models, fact models, consumption models, data access controls, intelligent lookups, contexts, types and services have **no CLI `move-to-folder`**. `move_objects_to_folder` rejects them with guidance. Whether SAP keeps a `folderAssignment` sent with `update_object` depends on the object type; the read-back reports the result.
+- `create` with a `folderAssignment` to a folder that does not exist is saved by SAP **without an error**; the folder is `null` afterwards. Check the folder with `list_folders` first.
 - Folder deletion is possible only through `datasphere_cli_run` with `DSP_ALLOW_DELETE=true`.
 
 ## Operations and server mode
