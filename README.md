@@ -27,7 +27,7 @@ npm run build
 
 Optional: `npm run login` writes the token file (`DSP_TOKEN_FILE`, default `.token.json`) without starting the MCP.
 
-MCP client configuration for **stdio** (e.g. Cursor, see [docs/CURSOR.md](docs/CURSOR.md)):
+MCP client configuration for **stdio** (Claude Desktop, Claude Code, Cursor and VS Code examples: [docs/getting-started.md](docs/getting-started.md#mcp-client-configuration)):
 
 ```json
 {
@@ -47,11 +47,11 @@ MCP client configuration for **stdio** (e.g. Cursor, see [docs/CURSOR.md](docs/C
 npm run start:http
 ```
 
-HTTP refuses to start without client authentication: IAS/OIDC (`DSP_OIDC_ISSUER` + `DSP_OIDC_AUDIENCE`) and/or API keys (`DSP_API_KEYS`). Setup: [docs/Betrieb-Mehrbenutzer.md](docs/Betrieb-Mehrbenutzer.md).
+HTTP refuses to start without client authentication: IAS/OIDC (`DSP_OIDC_ISSUER` + `DSP_OIDC_AUDIENCE`) and/or API keys (`DSP_API_KEYS`). Setup: [docs/multi-user-operations.md](docs/multi-user-operations.md).
 
 ## Main `.env` switches
 
-The default is read-only. Set the variables in `.env` or the process environment (process environment wins), then restart the server. All variables: [.env.example](.env.example).
+The default is read-only. Set the variables in `.env` or the process environment (process environment wins), then restart the server. All variables with defaults: [docs/getting-started.md](docs/getting-started.md#environment-variable-reference) and [.env.example](.env.example).
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -75,7 +75,7 @@ Notes: `DSP_ALLOW_READ` (default `true`) switches reads. `DSP_ALLOWED_OBJECT_PRE
 | **Auth & tenants** | `login_interactive`, `test_connection`, `auth_status`, automatic token refresh; several tenants via `tenants.json` |
 | **Catalog & OData** | Spaces, assets, `search_catalog`; analytical and relational `$metadata` and data queries with typed input parameters, `$select`/`$filter`/`$orderby`/`$top`/`$skip`/`$count`, `$apply` and `@odata.nextLink` paging; `count_relational_entity`; `list_table_names` (design-time table inventory) |
 | **Modeling objects, folders & connections** | Design-time object CRUD via `datasphere_cli_run` (incl. `logical-tables`, `packages`), folders (`list_folders`, `create_folder`, `move_objects_to_folder`), Space connections via REST and CLI, `prepare_object_copy` |
-| **Object lifecycle (2.3.0)** | `update_object` (non-interactive update of existing objects with `confirm_overwrite`, optional upsert, folder, read-back), `read_object` (compact read without `editorSettings`), `validate_analytic_model` (mapping attributes, representative/compound keys, time dimensions, measures), `get_object_deploy_status` (saved vs deployed), `validate_csv_for_local_table` (CSV pre-check incl. empty string → NULL), `prepare_table_preview_view` (consumable preview view over a local table). Replication flow saves report target tables flagged `isNew` that were not created. Status of the 24 limitations: [docs/MCP-Limitations-Status-2.3.0.md](docs/MCP-Limitations-Status-2.3.0.md) |
+| **Object lifecycle (2.3.0)** | `update_object` (non-interactive update of existing objects with `confirm_overwrite`, optional upsert, folder, read-back), `read_object` (compact read without `editorSettings`), `validate_analytic_model` (mapping attributes, representative/compound keys, time dimensions, measures), `get_object_deploy_status` (saved vs deployed), `validate_csv_for_local_table` (CSV pre-check incl. empty string → NULL), `prepare_table_preview_view` (consumable preview view over a local table). Replication flow saves report target tables flagged `isNew` that were not created. Status of the 24 tracked limitations: [docs/known-limitations.md](docs/known-limitations.md) |
 | **Extended CLI** | All **246** commands of CLI discovery 2026.24 via `datasphere_cli_run`. The 123 commands added in 2.2.0 (`users`, `global-roles`, `scoped-roles`, `dbusers`, Space lifecycle, `marketplace`, `tasks`, `job-status`, `workload`, …) are locked unless `DSP_ALLOW_EXTENDED_CLI=true`. `login`, `logout`, `config` and `help` stay blocked. Since 2.2.1 a missing required option is rejected immediately instead of hanging on an interactive prompt |
 | **Monitoring, tasks & consent** | Task logs, replication flow list/status/run details, `get_space_runs_in_window`, `get_task_consent`, connections, certificates and users (SCIM) via REST; task chain and replication flow control (needs `DSP_ALLOW_WRITE=true`). Consent is never granted by the MCP |
 | **Safeguards** | Read/write/delete switches, write Spaces, object-name prefixes, replication flow delta interval guard (`DSP_MIN_DELTA_INTERVAL_SECONDS`, default 3600), private CLI cache home (`DSP_CLI_HOME`); on top of, not instead of, SAP permissions |
@@ -92,20 +92,19 @@ Typical consumption workflow:
 
 Over HTTP, IAS groups map to the profiles `viewer`, `operator`, `developer`, `admin`. Effective rights are always *tenant ceiling* ∧ *user role* ∧ *the user's own Datasphere authorizations*. Per-user tokens live in an AES-256-GCM vault (`DSP_VAULT_KEY`); audit logging is configured with `DSP_AUDIT`.
 
+Full documentation index: [docs/README.md](docs/README.md).
+
 | Document | Topic |
 |---|---|
-| [docs/Betrieb-Mehrbenutzer.md](docs/Betrieb-Mehrbenutzer.md) | Multi-user / multi-tenant server: setup, IAS/OAuth clients, Docker (`Dockerfile`), BTP (`mta.yaml`, `manifest.yml`, `xs-security.json`), production checklist |
-| [docs/Mehrbenutzer-Umbauplan.md](docs/Mehrbenutzer-Umbauplan.md) | Multi-user architecture background and decisions |
-| [docs/CLI.md](docs/CLI.md) | CLI bridge, auth bridge, guardrails |
-| [docs/COUNTS.md](docs/COUNTS.md) | Relational counts and replication metrics limitations |
-| [docs/CREATE_THEN_QUERY.md](docs/CREATE_THEN_QUERY.md) | Create with the CLI, check data with the MCP |
-| [docs/OBJECT_PREPARATION.md](docs/OBJECT_PREPARATION.md) | Deterministic object preparation (`prepare_object_copy`) |
-| [docs/Ordner-Analyse-2026-12-10.md](docs/Ordner-Analyse-2026-12-10.md) | Folders: background and live test |
-| [docs/INTERACTIVE_LOGIN.md](docs/INTERACTIVE_LOGIN.md) | OAuth / interactive login troubleshooting |
-| [docs/CURSOR.md](docs/CURSOR.md) | Register the server in Cursor |
-| [docs/KNOWLEDGE.md](docs/KNOWLEDGE.md) | Map of `cli-knowledge/` |
+| [docs/getting-started.md](docs/getting-started.md) | Installation, OAuth client, stdio and HTTP setup, client configuration, all environment variables |
+| [docs/tool-reference.md](docs/tool-reference.md) | All 61 tools with parameters, defaults and examples |
+| [docs/architecture.md](docs/architecture.md) | Architecture, safeguard layers, CLI bridge, Datasphere modeling guide (CSN, views, analytic models, folders) |
+| [docs/multi-user-operations.md](docs/multi-user-operations.md) | Multi-user / multi-tenant server: IAS/OAuth clients, roles, vault, Docker (`Dockerfile`), BTP (`mta.yaml`, `manifest.yml`, `xs-security.json`), production checklist |
+| [docs/known-limitations.md](docs/known-limitations.md) | Known limitations and their status |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Common errors, deploy status, CSV/NULL behavior, monitoring |
+| [docs/development.md](docs/development.md) | Build, tests, release |
 | [docs/CHANGELOG.md](docs/CHANGELOG.md) | Version history |
-| [.env.example](.env.example) | All environment variables |
+| [.env.example](.env.example) | Annotated environment template |
 | [tenants.example.json](tenants.example.json) | Multi-tenant registry |
 | [cli-knowledge/README.md](cli-knowledge/README.md) | CSN structures, examples, CLI handbook |
 
@@ -116,4 +115,4 @@ npm run build
 npm test
 ```
 
-`npm test` builds the project and runs the offline tests (145 tests). They make no tenant changes. `npx tsx scripts/smoke-cli.ts` is a manual read-only check against a real tenant.
+`npm test` builds the project and runs the offline tests (about 170 tests). Details: [docs/development.md](docs/development.md). They make no tenant changes. `npx tsx scripts/smoke-cli.ts` is a manual read-only check against a real tenant.

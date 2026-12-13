@@ -1,175 +1,185 @@
 # Changelog
 
 All notable changes to the SAP Datasphere Interactive Usage MCP are documented here.
-Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
-[Semantic Versioning](https://semver.org/). Entries before 1.4.0 were reconstructed from the Git history;
-the package version stayed at 1.3.0 during that period, so they are grouped by date.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/). Entries before 1.4.0 were reconstructed from the Git history.
+The package version stayed at 1.3.0 during that period, so those entries are grouped by date.
+
+## [Unreleased]
+
+### Documentation
+- `docs/` restructured into product documentation: `README.md` (index), `getting-started.md`,
+  `tool-reference.md`, `architecture.md`, `multi-user-operations.md`, `known-limitations.md`,
+  `troubleshooting.md` and `development.md`. The former ad-hoc notes (CLI bridge, counts, create-then-query,
+  Cursor setup, interactive login, knowledge base map, object preparation, folder analysis, multi-user plan
+  and operations guide, limitation status) were merged into these guides and removed. No code changes.
 
 ## [2.3.0] - 2026-12-13
 
-Bestehende Objekte ändern (`update`), Analytic-Model-Validierung vor dem Deploy und Diagnose-Werkzeuge. Schließt bzw.
-verbessert Punkte aus `MCP-Limitations.md` (Praxistest, 13.12.2026). 61 Tools.
+Updating existing objects (`update`), Analytic Model validation before deployment, and diagnostic tools.
+Closes or improves items of a field test of 24 MCP limitations (status: [known-limitations.md](known-limitations.md)). 61 tools.
 
-### Behoben
-- **`update` für alle Objekttypen** (Views, Local Tables, Analytic Models, Replication Flows, Task Chains, …; #2, #23):
-  `objects <type> update` lässt jetzt `--technical-name` zu und verlangt es. Die CLI ruft `PUT …/{technicalName}` auf
-  (Discovery: Pflicht-Pfadparameter); bisher lehnte der Safeguard die Option ab (`unsupported option --technical-name`) und
-  ohne sie fragte die CLI interaktiv nach. Fehlt die Option, wird sofort mit klarer Meldung abgelehnt.
-- Safeguards für `update`: der Payload muss genau das Objekt `--technical-name` in seiner Wurzel (`definitions`,
-  `replicationflows`, …) enthalten (kein Überschreiben unter falschem Namen), wird immer geprüft und als Snapshot an die
-  CLI gegeben; Schreibschalter, Write-Spaces und Write-Präfixe gelten unverändert. Löschen bleibt unverändert gesperrt.
-- `create` mit `--technical-name` und ein fehlgeschlagenes `create` auf ein bestehendes Objekt liefern jetzt einen Hinweis
-  auf `update` / `update_object` (#3).
+### Fixed
+- **`update` for all object types** (views, local tables, analytic models, replication flows, task chains, …; #2, #23):
+  `objects <type> update` now accepts and requires `--technical-name`. The CLI calls `PUT …/{technicalName}`
+  (a required path parameter in the discovery document). Previously the safeguard rejected the option
+  (`unsupported option --technical-name`), and without it the CLI prompted interactively. A missing option is now
+  rejected immediately with a clear message.
+- Safeguards for `update`: the payload must contain exactly the object `--technical-name` in its root (`definitions`,
+  `replicationflows`, …), so nothing can be overwritten under a wrong name. The payload is always checked and passed to
+  the CLI as a snapshot. Write switch, write Spaces and write prefixes apply unchanged; deletion stays locked.
+- `create` with `--technical-name`, and a failed `create` on an existing object, now point to `update` / `update_object` (#3).
 
-### Hinzugefügt
-- **`update_object`** (Scope `write`, #2, #3, #23): ändert ein bestehendes Objekt nicht-interaktiv. Verlangt
-  `confirm_overwrite: true`, prüft Existenz (sonst Fehler oder `upsert: true` → `create`), Payload-Name, optional
-  `no_deploy`, `folder` (setzt `_meta.dependencies.folderAssignment`, Read-Back meldet, ob SAP ihn übernommen hat, #8),
-  validiert Analytic Models vorher (blockiert bei Fehlern, außer `allow_validation_errors`) und liefert Vorher/Nachher-
-  Änderungs- und Deploy-Datum.
-- **`validate_analytic_model`** (Scope `read`, #11, #12, #21): lokale Design-Time-Prüfung der Regeln aus
-  `cli-knowledge` E.2.2/E.3.0–E.3.2, optional gegen die per CLI gelesenen Fakt-/Dimensionsquellen: Mapping-Attribut je
-  Dimension (`usedForDimensionSourceKey`, „no mapping attribute found for dimension“), FK-Texte/-Annotationen,
-  Representative Key bei Compound Keys, jeder Dimensionsschlüssel im Association-`on` gemappt und als Attribut
-  exponiert (z. B. `ControllingArea`, `ChartOfAccounts`), Join-Typen, generierte Zeitdimensionen
-  (`SAP.TIME.VIEW_DIMENSION_DAY` braucht eine `cds.Date`-Spalte, CALWEEK/CALMONTH sind DAY-Attribute), Measures existieren
-  und sind im Fakt Measures, keine doppelt gemappte Spalte, Hierarchie-Level, Variablen; listet Auxiliary Measures (#19).
-  Meldungen mit Pfad und konkretem Fix.
-- **Automatische AM-Prüfung** in `datasphere_cli_run` bei `objects analytic-models create/update`
-  (`DSP_AM_VALIDATION=warn|block|off`, Standard `warn`: Befunde in `warnings[]`).
-- **`DSP_PROTECTED_OBJECT_PREFIXES`** (tenants.json: `policy.protectedObjectPrefixes`): Objekte mit diesen Präfixen werden
-  nie angelegt, geändert, gelöscht oder verschoben – geprüft für `--technical-name` und alle Namen im Payload inkl.
-  Replication-Flow-Zieltabellen. Schützt z. B. im Data Builder korrigierte AMs (#21).
-- **Replication Flows, Zieltabellen mit `metadata.isNew: true`** (#1): Warnung vor dem Speichern; nach erfolgreichem
-  `create`/`update` prüft der MCP per `objects local-tables list`, ob die Zieltabellen existieren
-  (`post_checks.replication_targets`, fehlende Tabellen als Warnung mit Abhilfe).
-- **`read_object`** (Scope `read`, #10): kompakter Read ohne `editorSettings` (uiModel, 0,3–1,5 MB), optional weitere
-  Sektionen weglassen, bei Überlänge nur Strukturübersicht; enthält Änderungs-/Deploy-Datum.
-- **`get_object_deploy_status`** (Scope `read`, #22): Repository-Status (`--select technicalName,status`) plus
-  `modificationDate`/`deploymentDate` und `changes_not_deployed` für bis zu 25 Objekte.
-- **`validate_csv_for_local_table`** (Scope `read`, #18, #20): CSV-Vorprüfung gegen die Tabellendefinition (Header,
-  Pflicht-/Key-Spalten, doppelte Keys, Typen inkl. Decimal-Precision/Scale, Datum `YYYY-MM-DD`, String-Länge) und
-  Leerwerte: Der CSV-Upload speichert Leerstrings (auch `""`) als **NULL**; betroffene Spalten werden mit dem
-  NULL-toleranten Filter `(X = '' OR X IS NULL)` gemeldet. Zeilen hochladen kann der MCP nicht: weder CLI (Discovery
-  2026.10/2026.24) noch eine dokumentierte REST-API schreiben Local-Table-Inhalte; das Ergebnis nennt UI-Schritte und
-  Alternativen.
-- **`prepare_table_preview_view`** (Scope `read`, #7, #17, #24): erzeugt lokal den JSON-Payload einer für Consumption
-  freigegebenen SQL-View über eine Local Table, optional mit `<SPALTE>__STATE` (NULL/EMPTY/VALUE). Anlegen bleibt ein
-  expliziter `create`.
-- `get_replication_flow_object_messages` (#4): `objects_needing_attention` (Objekte in ERROR/RETRYING/FAILED mit
-  Fundstelle im Monitor und typischen Ursachen) und `latest_run_v2_problem_messages` aus dem v2-Task-Log inkl.
-  Kind-Logs. Das Objekt-Log des Monitors bleibt per dokumentierter API nicht verfügbar.
-- `move_objects_to_folder` / `move-to-folder` für Typen ohne CLI-Move (Analytic Models, Fact Models): klare Anleitung
-  (`folderAssignment` im Create-Payload oder `update_object` mit `folder`) statt „not found“ (#8).
-- Tests: `scripts/object-update.test.mjs` (Policy, Schutzpräfixe, Ende-zu-Ende gegen eine Fake-CLI ohne Tenant),
-  `scripts/am-validate.test.mjs`, `scripts/object-tools.test.mjs`. 170 Tests.
+### Added
+- **`update_object`** (scope `write`; #2, #3, #23): changes an existing object non-interactively. It requires
+  `confirm_overwrite: true` and checks that the object exists (otherwise an error, or `create` with `upsert: true`)
+  and that the payload defines the same name. Options: `no_deploy`, and `folder`, which sets
+  `_meta.dependencies.folderAssignment`; the read-back reports whether SAP kept it (#8). Analytic models are validated
+  first; errors block the save unless `allow_validation_errors`. The result includes the before/after modification and
+  deployment dates.
+- **`validate_analytic_model`** (scope `read`; #11, #12, #21): local design-time check of the `cli-knowledge` rules
+  E.2.2 and E.3.0–E.3.2, optionally against the fact/dimension sources read via the CLI. It checks:
+  - a mapping attribute per dimension (`usedForDimensionSourceKey`, "no mapping attribute found for dimension") and FK texts/annotations;
+  - a representative key for compound keys; every dimension key mapped in the association `on` condition and exposed as an attribute;
+  - join types;
+  - generated time dimensions (`SAP.TIME.VIEW_DIMENSION_DAY` needs a `cds.Date` column; CALWEEK/CALMONTH are DAY attributes);
+  - measures exist and are measures in the fact source; no column mapped twice;
+  - hierarchy levels and variables.
+  It lists auxiliary measures (#19). Findings carry a path and a concrete fix.
+- **Automatic analytic model check** in `datasphere_cli_run` for `objects analytic-models create/update`
+  (`DSP_AM_VALIDATION=warn|block|off`, default `warn`: findings in `warnings[]`).
+- **`DSP_PROTECTED_OBJECT_PREFIXES`** (`tenants.json`: `policy.protectedObjectPrefixes`): objects with these prefixes are
+  never created, updated, deleted or moved. Checked for `--technical-name` and every name in the payload, including
+  replication flow target tables. Protects e.g. analytic models fixed by hand in the Data Builder (#21).
+- **Replication flows, target tables with `metadata.isNew: true`** (#1): warning before the save. After a successful
+  `create`/`update`, the MCP checks via `objects local-tables list` whether the targets exist
+  (`post_checks.replication_targets`; missing tables are reported as a warning with a remedy).
+- **`read_object`** (scope `read`, #10): compact read without `editorSettings` (uiModel, 0.3–1.5 MB). Further sections can
+  be omitted, and oversized results fall back to a structural summary. Includes modification/deployment dates.
+- **`get_object_deploy_status`** (scope `read`, #22): repository status (`--select technicalName,status`) plus
+  `modificationDate`/`deploymentDate` and `changes_not_deployed` for up to 25 objects.
+- **`validate_csv_for_local_table`** (scope `read`; #18, #20): CSV pre-check against the table definition. It checks
+  header, required/key columns, duplicate keys, types (including decimal precision/scale, date `YYYY-MM-DD`, string
+  length) and empty values. The CSV upload stores empty strings (also `""`) as **NULL**; affected columns are reported
+  with the NULL-tolerant filter `(X = '' OR X IS NULL)`. The MCP cannot upload rows: neither the CLI (discovery
+  2026.10/2026.24) nor a documented REST API writes local table content. The result names the UI steps and alternatives.
+- **`prepare_table_preview_view`** (scope `read`; #7, #17, #24): builds locally the JSON payload of a SQL view over a
+  local table that is exposed for consumption, optionally with `<COLUMN>__STATE` (NULL/EMPTY/VALUE). Creating it remains
+  an explicit `create`.
+- `get_replication_flow_object_messages` (#4): `objects_needing_attention` (objects in ERROR/RETRYING/FAILED, with where to
+  look in the Monitor and typical causes) and `latest_run_v2_problem_messages` from the v2 task log, including child
+  logs. The Monitor's object log remains unavailable through documented APIs.
+- `move_objects_to_folder` / `move-to-folder` for types without a CLI move (analytic models, fact models): clear guidance
+  (`folderAssignment` in the create payload, or `update_object` with `folder`) instead of "not found" (#8).
+- Tests: `scripts/object-update.test.mjs` (policy, protected prefixes, end-to-end against a fake CLI without a tenant),
+  `scripts/am-validate.test.mjs`, `scripts/object-tools.test.mjs`. 170 tests.
 
-### Geändert
-- Tests, die `update` ohne `--technical-name` autorisierten, wurden angepasst (die echte CLI kann das nicht
-  nicht-interaktiv). `docs/CLI.md`, `docs/OBJECT_PREPARATION.md`, `.env.example`, README aktualisiert. Status aller 24
-  Punkte: `docs/MCP-Limitations-Status-2.3.0.md`.
+### Changed
+- Tests that authorized `update` without `--technical-name` were adjusted, because the real CLI cannot run that
+  non-interactively. Documentation and `.env.example` updated.
 
-### Bewusst nicht umgesetzt (SAP-seitig)
-- Zeilen in Local Tables schreiben (#18), Quellobjekte/-spalten einer Verbindung auflisten (#5, #14), Objekt-Log des
-  Monitors (#4), Load-Type-Enum „Initial Only“ ohne verifiziertes Template (#6), CDS-View ohne Key (#13), 403 auf nicht
-  freigegebene Views anderer Spaces (#15), Auxiliary Measures im `$metadata` (#19), ungespeicherte Editor-Entwürfe (#22).
-- Generator für Graphical-View-`uiModel` inkl. Union (#9, #16): MCP-seitig machbar, aber nicht Teil dieses Releases.
+### Deliberately not implemented (SAP-side)
+- Writing rows into local tables (#18); listing source objects/columns of a connection (#5, #14); the Monitor's object
+  log (#4); the "Initial Only" load type enum without a verified template (#6); CDS views without keys (#13); HTTP 403
+  on unshared views of other Spaces (#15); auxiliary measures in `$metadata` (#19); unsaved editor drafts (#22).
+- A generator for graphical view `uiModel`, including unions (#9, #16): feasible in the MCP, but not part of this release.
 
 ## [2.2.1] - 2026-12-12
 
-Fix: kein 90-Sekunden-Hänger mehr, wenn bei einem CLI-Befehl eine Pflichtoption fehlt. 55 Tools.
+Fix: no more 90-second hang when a CLI command lacks a required option. 55 tools.
 
-### Behoben
-- Fehlt einem CLI-Befehl eine Pflichtoption (z. B. `tasks logs list` ohne `--objectname`), fragt die SAP-CLI
-  interaktiv auf stdin nach (`? Provide a value for option --objectname`) und hing bis zum Timeout (90 s).
+### Fixed
+- When a CLI command lacked a required option (e.g. `tasks logs list` without `--objectname`), the SAP CLI prompted on
+  stdin (`? Provide a value for option --objectname`) and hung until the timeout (90 s).
 
-### Hinzugefügt
-- **Statische Pflichtoption-Prüfung** (`requiredOptions` / `requiredAnyOf` in `src/cli-extended.ts`): 112 der 123
-  erweiterten Befehle haben Pflichtoptionen (abgeleitet aus den Pflicht-Pfad-/Query-Parametern und dem Pflicht-Body der
-  Discovery 2026.24; 103 mit `requiredOptions`, 48 mit der Oder-Gruppe `--file-path` oder `--input`). Ein fehlender Wert wird
-  vor dem CLI-Start sofort abgewiesen: `Missing required option(s) for 'tasks logs list': --objectname`. `-y` und
-  `--opt=wert` zählen als angegeben; gültige Aufrufe werden nicht abgelehnt.
-- **Laufzeit-Schutz** (`src/cli.ts`): Die CLI läuft mit geschlossenem stdin (`stdio: ignore`) und wird sofort beendet,
-  sobald sie einen interaktiven Prompt ausgibt (`? Provide a value for option …`, `? … »`). Das Ergebnis ist
-  `ok: false` mit klarer Fehlermeldung und dem Feld `interactive_prompt` (inkl. abgefragter Option) statt Timeout; Timer
-  und Kill-Handle werden aufgeräumt, der Temp-Ordner entfernt wie bisher.
-- Tests: Pflichtoptionen für alle erweiterten Befehle (fehlend abgelehnt, Oder-Gruppen, `-y`, `--opt=wert`), Prompt-
-  Erkennung und Mock-Kindprozesse (Abbruch in unter 3 s statt Timeout, stdin = EOF, Timeout bleibt wirksam).
+### Added
+- **Static required option check** (`requiredOptions` / `requiredAnyOf` in `src/cli-extended.ts`). 112 of the 123
+  extended commands have required options, derived from the required path/query parameters and required bodies of
+  discovery 2026.24: 103 with `requiredOptions`, 48 with the either/or group `--file-path` or `--input`. A missing value is
+  rejected before the CLI starts: `Missing required option(s) for 'tasks logs list': --objectname`. `-y` and
+  `--opt=value` count as given; valid calls are not rejected.
+- **Runtime protection** (`src/cli.ts`): the CLI runs with stdin closed (`stdio: ignore`) and is stopped as soon as it
+  prints an interactive prompt (`? Provide a value for option …`, `? … »`). The result is `ok: false` with a clear error
+  and the field `interactive_prompt` (including the requested option) instead of a timeout. Timer and kill handle are
+  cleaned up, and the temporary directory is removed as before.
+- Tests: required options for all extended commands (missing → rejected, either/or groups, `-y`, `--opt=value`), prompt
+  detection and mock child processes (abort in under 3 s instead of a timeout, stdin = EOF, timeout still effective).
 
 ## [2.2.0] - 2026-12-11
 
-Alle Befehle der CLI-Discovery 2026.24 über `datasphere_cli_run`, gesperrt über einen `.env`-Schalter. 55 Tools.
+All commands of CLI discovery 2026.24 via `datasphere_cli_run`, locked behind an `.env` switch. 55 tools.
 
-### Hinzugefügt
-- **`DSP_ALLOW_EXTENDED_CLI`** (Standard `false`, tenants.json: `policy.allowExtendedCli`) schaltet die 123 bisher
-  gesperrten CLI-Befehle frei: `users`, `global-roles`, `scoped-roles`, `dbusers`, `spaces create/save/delete/users`,
-  `spaces connections delete`, `marketplace` (58 Befehle), `catalog data-products`, `configuration`, `tasks`
-  (chains, replication-flows, logs, consent), `job-status`, `workload` und `objects packages export`. Abdeckung jetzt
-  246 von 246 Discovery-Befehlen (vorher 123).
-- Optionen je Befehl exakt aus der CLI-Hilfe (Discovery 2026.24, `src/cli-extended.ts`); `dbusers`-/Verbindungs-
-  Payloads nur per `--file-path`; Löschbefehle bekommen `--force`, wenn der Befehl es anbietet.
-- Audit-Ereignis `extended_cli_command` für jeden ausgeführten erweiterten Befehl.
-- Tests: `scripts/cli-extended.test.mjs` (alle 123 Befehle gesperrt/entsperrt, Read/Write/Delete, Spaces,
-  Auth-Sperre, HTTP-Rolle `admin`, tenants.json, Audit).
+### Added
+- **`DSP_ALLOW_EXTENDED_CLI`** (default `false`; `tenants.json`: `policy.allowExtendedCli`) unlocks the 123 previously
+  blocked CLI commands: `users`, `global-roles`, `scoped-roles`, `dbusers`, `spaces create/save/delete/users`,
+  `spaces connections delete`, `marketplace` (58 commands), `catalog data-products`, `configuration`, `tasks`
+  (chains, replication-flows, logs, consent), `job-status`, `workload` and `objects packages export`. Coverage is now
+  246 of 246 discovery commands (previously 123).
+- Options per command taken exactly from the CLI help (discovery 2026.24, `src/cli-extended.ts`). `dbusers` and connection
+  payloads only via `--file-path`. Delete commands get `--force` when the command offers it.
+- Audit event `extended_cli_command` for every executed extended command.
+- Tests: `scripts/cli-extended.test.mjs` (all 123 commands locked/unlocked, read/write/delete, Spaces, auth lock, HTTP
+  role `admin`, `tenants.json`, audit).
 
-### Geändert
-- Schreibende erweiterte Befehle brauchen zusätzlich `DSP_ALLOW_WRITE=true`, löschende (`delete`, `remove`,
-  `revoke`, `mass-delete`, `uninstall`, `leave`) `DSP_ALLOW_DELETE=true`; Befehle mit Space brauchen die Space in
-  `DSP_ALLOWED_WRITE_SPACES`. Im HTTP-Modus verlangen alle erweiterten Befehle den Scope `admin` (plus `write`/`delete`).
-- `login`, `logout`, `config` (cache/host/secrets/passcode-url) und `help` bleiben dauerhaft gesperrt, auch mit
-  `DSP_ALLOW_EXTENDED_CLI=true`, weil der MCP die CLI-Authentifizierung selbst verwaltet.
+### Changed
+- Writing extended commands additionally need `DSP_ALLOW_WRITE=true`; deleting ones (`delete`, `remove`, `revoke`,
+  `mass-delete`, `uninstall`, `leave`) need `DSP_ALLOW_DELETE=true`. Commands with a Space need it in
+  `DSP_ALLOWED_WRITE_SPACES`. In HTTP mode all extended commands require the `admin` scope (plus `write`/`delete`).
+- `login`, `logout`, `config` (cache/host/secrets/passcode-url) and `help` stay permanently blocked, also with
+  `DSP_ALLOW_EXTENDED_CLI=true`, because the MCP manages CLI authentication itself.
 
 ## [2.1.0] - 2026-12-11
 
-Behebung der Audit-Befunde zu CLI-Wrapper, Allowlist und OData. 55 Tools.
+Fixes for audit findings on the CLI wrapper, the allowlist and OData. 55 tools.
 
-### Hinzugefügt
-- **Neues Tool `get_relational_metadata`**: Spalten (Name, Typ, Nullable, MaxLength/Precision/Scale), Keys und
-  Eingabeparameter (Name, Typ, Default, Pflicht) einer relationalen Consumption-Entität aus `$metadata`. Scope `read`,
-  gleiche Lese-Safeguards (Präfixe, `DSP_ALLOW_READ`) wie `query_relational_entity`.
-- `query_relational_entity`: optionale `parameters` (typisiert, URL-kodiert, Pfad `Entity(P=...)/Set`), `apply` (`$apply`)
-  und `next_link` (Paging über `@odata.nextLink`); `entity_name` ist bei `next_link` optional.
-- `query_analytical_model`: optionales `next_link`.
-- `datasphere_cli_run`: Objekttypen `logical-tables` und `packages` (gleiche Policy wie die übrigen Typen) sowie
-  `--delete-anyway` (Discovery: `deleteAnyway`) für `delete`, nur wirksam mit `DSP_ALLOW_DELETE=true`.
-- CLI-Suche unter Linux/macOS: `datasphere` im `PATH` (Symlink wird zu `terminal.js` aufgelöst), `$NPM_CONFIG_PREFIX`,
+### Added
+- **New tool `get_relational_metadata`**: columns (name, type, nullable, max length/precision/scale), keys and input
+  parameters (name, type, default, mandatory) of a relational consumption entity from `$metadata`. Scope `read`, same read
+  safeguards (prefixes, `DSP_ALLOW_READ`) as `query_relational_entity`.
+- `query_relational_entity`: optional `parameters` (typed, URL-encoded, path `Entity(P=...)/Set`), `apply` (`$apply`) and
+  `next_link` (paging via `@odata.nextLink`); `entity_name` is optional with `next_link`.
+- `query_analytical_model`: optional `next_link`.
+- `datasphere_cli_run`: object types `logical-tables` and `packages` (same policy as the other types) and
+  `--delete-anyway` (discovery: `deleteAnyway`) for `delete`, effective only with `DSP_ALLOW_DELETE=true`.
+- CLI discovery on Linux/macOS: `datasphere` on `PATH` (symlinks resolved to `terminal.js`), `$NPM_CONFIG_PREFIX`,
   `/usr/local/lib/node_modules`, `/usr/lib/node_modules`, `/opt/homebrew/lib/node_modules`,
-  `~/.npm-global/lib/node_modules`, `npm root -g`. `DSP_CLI_PATH` ist in `docs/Betrieb-Mehrbenutzer.md` beschrieben.
+  `~/.npm-global/lib/node_modules`, `npm root -g`.
 
-### Geändert
-- **Breaking (Ausgabeformat):** OData-Abfragen liefern die Zeilen nur noch einmal in `rows` plus `count`, `next_link`
-  (absolut) und `context`; die vollständige Kopie `raw` entfällt.
-- Analytische und relationale Parameter werden anhand von `$metadata` typisiert (SAP KBA 3435969): `Edm.String` und
-  unbekannte Typen als `'...'` (einfache Anführungszeichen verdoppelt), Zahlen, `Edm.Boolean`, `Edm.Date`,
-  `Edm.DateTimeOffset`, `Edm.TimeOfDay`, `Edm.Guid` unquotiert und validiert. Parameternamen und Werte werden URL-kodiert.
-  Parameterwerte dürfen jetzt auch Zahlen und Booleans sein.
-- Die parametrisierte Entity-Set wird über den `...Parameters`-Typ gefunden statt über das erste Entity-Set.
-- `search_catalog` liest den Katalog seitenweise (`$skip`/`@odata.nextLink`) bis maximal 10 Seiten / 5000 Assets und
-  meldet `truncated: true`, wenn das Limit erreicht ist (vorher nur die ersten 500 Assets).
-- Beschreibung von `query_analytical_model.apply`: `$apply` wird für Analytic Models möglicherweise nicht unterstützt
-  (SAP KBA 3746273 dokumentiert es für die relationale API); Aggregation dort über `$select` (Dimensionen + Kennzahlen).
-- Beschreibung von `datasphere_cli_run` nennt alle erlaubten Befehle inkl. `spaces connections list/get/validate/create/edit`.
-- Nach CLI-Schreibbefehlen wird über HTTP bzw. bei mehreren Tenants nur noch der Cache des betroffenen Tenants (alle
-  Benutzer dieses Tenants) geleert statt des gesamten Caches; stdio mit einem Tenant leert weiterhin alles.
+### Changed
+- **Breaking (output format):** OData queries return the rows only once, in `rows`, plus `count`, `next_link` (absolute)
+  and `context`. The full copy `raw` was removed.
+- Analytical and relational parameters are typed from `$metadata` (SAP KBA 3435969): `Edm.String` and unknown types as
+  `'...'` (single quotes doubled); numbers, `Edm.Boolean`, `Edm.Date`, `Edm.DateTimeOffset`, `Edm.TimeOfDay` and
+  `Edm.Guid` unquoted and validated. Parameter names and values are URL-encoded. Parameter values may now also be numbers
+  and booleans.
+- The parameterized entity set is found via the `...Parameters` type instead of taking the first entity set.
+- `search_catalog` reads the catalog page by page (`$skip`/`@odata.nextLink`) up to 10 pages / 5,000 assets and reports
+  `truncated: true` when the limit is reached (previously only the first 500 assets).
+- Description of `query_analytical_model.apply`: `$apply` may not be supported for analytic models (SAP KBA 3746273
+  documents it for the relational API); aggregate via `$select` (dimensions + measures) instead.
+- The description of `datasphere_cli_run` lists all approved commands, including `spaces connections list/get/validate/create/edit`.
+- After CLI writes, only the cache of the affected tenant (all users of that tenant) is cleared over HTTP or with several
+  tenants, instead of the whole cache. Single-tenant stdio still clears everything.
 
 ### Security / Safeguards
-- `next_link` (relational, analytisch) und `@odata.nextLink` im Katalog werden streng geprüft (SSRF-Schutz): gleiche
-  Origin (Protokoll, Host, Port) wie die Tenant-URL des Requests, keine User-Info, kein Fragment, Pfad unterhalb des
-  Consumption-Pfads desselben Space/Assets; relative Links werden vorher aufgelöst. Andere Query-Optionen zusammen mit
-  `next_link` werden abgelehnt.
-- Typisierte Parameterwerte werden validiert, so dass sie das Pfadsegment nicht verlassen können (z. B. `1)/Other`).
+- `next_link` (relational, analytical) and `@odata.nextLink` in the catalog are validated strictly (SSRF protection):
+  same origin (protocol, host, port) as the tenant URL of the request, no user info, no fragment, path below the
+  consumption path of the same Space/asset. Relative links are resolved first. Other query options together with
+  `next_link` are rejected.
+- Typed parameter values are validated so that they cannot leave their path segment (e.g. `1)/Other`).
 
 ### Fixed
-- `redact()` im CLI-Wrapper: Escape-Fehler (`[^"'\s]` bedeutete „nicht Backslash und nicht s“) ließ Token ab dem
-  Buchstaben `s` stehen; JSON-Formen wie `"refresh_token":"..."` wurden gar nicht maskiert. Jetzt für `key=value`,
+- `redact()` in the CLI wrapper: an escaping error (`[^"'\s]` meant "not backslash and not s") left tokens visible from
+  the letter `s` onwards, and JSON forms such as `"refresh_token":"..."` were not masked at all. Now covers `key=value`,
   `key: value`, `"key":"value"`, `'key':'value'` (access_token, refresh_token, id_token, client_secret, password;
-  ohne Groß-/Kleinschreibung), `Bearer`/`Basic`-Credentials und JWTs.
-- Cache: Ein laufender Fetch konnte nach einem Präfix-Löschen (Logout, Tenant-Invalidierung) den geleerten Bereich
-  wieder befüllen.
+  case-insensitive), `Bearer`/`Basic` credentials and JWTs.
+- Cache: a running fetch could repopulate an area that had just been cleared by a prefix invalidation (logout, tenant
+  invalidation).
 
 ## [2.0.0] - 2026-12-11
 
-Multi-user and multi-tenant server (plan phases 0, 1, 2, 3, 5 of `docs/Mehrbenutzer-Umbauplan.md`).
+Multi-user and multi-tenant server (phases 0, 1, 2, 3 and 5 of the multi-user redesign; SAML bearer and a REST
+replacement for the CLI were deferred). Design decisions: [architecture.md](architecture.md#design-decisions).
 Local stdio use keeps working unchanged with the existing `.env`.
 
 ### Added
@@ -190,7 +200,7 @@ Local stdio use keeps working unchanged with the existing `.env`.
 - **Audit** (`src/audit.ts`): structured events with request id, user and tenant, central redaction; sinks stderr/file.
 - **Rate limits** (`src/rate-limit.ts`): per user on MCP routes, per IP on `/connect` and `/callback`.
 - **Operations**: `Dockerfile` (node:22-alpine, tini, non-root, healthcheck), `mta.yaml` (IAS application, user-provided
-  secrets service, one instance), `manifest.yml`, `xs-security.json`, GitHub Actions CI, `docs/Betrieb-Mehrbenutzer.md`.
+  secrets service, one instance), `manifest.yml`, `xs-security.json`, GitHub Actions CI, operations guide (now [multi-user-operations.md](multi-user-operations.md)).
 
 ### Changed
 - **Breaking:** Node.js ≥ 22; `@modelcontextprotocol/sdk` ^1.32.2; new dependencies `express`, `jose`, `helmet`.
@@ -237,8 +247,10 @@ Local stdio use keeps working unchanged with the existing `.env`.
   has no task log, `get_replication_flow_status` returns `status: NEVER_RUN` instead of the error. Other 500s stay errors.
 
 ### Known limitation
-- Analytic models and fact models: the tenant discovery (2026.24) has no `move-to-folder` for them. See
-  `docs/Ordner-Analyse-2026-12-10.md`, section 5.
+- Analytic models and fact models: the tenant discovery (2026.24) has no `move-to-folder` for them. Alternatives
+  that were analyzed: a newer CLI (none available), `update` with a changed `folderAssignment` (not verified at the
+  time; later offered by `update_object` with read-back), and the folder-only `move-to-folder` endpoint. The Data
+  Builder UI remains the fallback. See [known-limitations.md](known-limitations.md#folders).
 
 ## [1.5.0] - 2026-12-10
 
@@ -246,7 +258,10 @@ Local stdio use keeps working unchanged with the existing `.env`.
 - **Folder tools** (`src/folders.ts`): `list_folders`, `create_folder` (also nested via `parent_folder`)
   and `move_objects_to_folder` (into a folder or back to the Space root). They use the official CLI
   commands `objects folders list/create` and `objects <type> move-to-folder` from the tenant discovery
-  document 2026.24. Analysis: `docs/Ordner-Analyse-2026-12-10.md`.
+  document 2026.24. The globally installed CLI did not show `objects folders` because its global cache held an older
+  discovery document; the MCP's private CLI home has the current one. A live test moved local tables, a replication
+  flow, a transformation flow, a task chain and views into a new folder: all objects stayed `Deployed`, only
+  `_meta.dependencies.folderAssignment` changed, and no run or redeploy was triggered.
 - `datasphere_cli_run` accepts `objects <type> move-to-folder --space --technical-name [--folder]` as a
   write operation and the object type `folders`.
 
@@ -335,7 +350,9 @@ Local stdio use keeps working unchanged with the existing `.env`.
 ## 2026-11-13 - Replication flow structures
 ### Added
 - `prepare_object_copy`: deterministic local preparation of local-table and replication-flow copies/updates
-  (path-scoped replacements, collision checks, folder actions). See [OBJECT_PREPARATION.md](OBJECT_PREPARATION.md).
+  (path-scoped replacements, collision checks, folder actions). See [architecture.md](architecture.md#deterministic-object-copies-prepare_object_copy).
+  At that time the tenant discovery (CLI 2026.22.0) offered no folder commands, so folder assignment was only
+  prepared in JSON and marked `not_verified`.
 - Replication flow CLI definition format documentation and write-prefix checks for nested replication targets.
 
 ## 2026-11-10 - Table inventory
@@ -345,8 +362,11 @@ Local stdio use keeps working unchanged with the existing `.env`.
 
 ## 2026-11-05 - Counts
 ### Added
-- `count_relational_entity`: fresh server-side `$count` without downloading rows. See [COUNTS.md](COUNTS.md).
-- `get_replication_flow_run_details` and `get_task_log_v2`.
+- `count_relational_entity`: fresh server-side `$count` without downloading rows. See [architecture.md](architecture.md#counts-and-metrics-semantics).
+- `get_replication_flow_run_details` and `get_task_log_v2`. A live test of `/dwaas-core/api/v2/tasks/logs/{space}/{logId}`
+  returned only the JSON string `"COMPLETED"` with `Accept: application/json`, and full task logs (headers, messages)
+  with `application/vnd.sap.datasphere.task.log.details.extended+json`, but no partition IDs or record counts. The tool
+  uses the extended format; UI replication metrics remain unavailable.
 
 ## 2026-11-03 - Monitoring
 ### Added
