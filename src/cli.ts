@@ -22,7 +22,9 @@ import { extendedCliCommand } from "./cli-extended.js";
 import { audit } from "./audit.js";
 import { cacheKey, cliCache, clearCache, clearTenantCache } from "./cache.js";
 import { Semaphore } from "./http.js";
-import { checkedConnectionPayload, checkedObjectPayload, snapshotArgs } from "./object-safeguard.js";
+import { checkedConnectionPayload, checkedObjectPayload, rawPayload, snapshotArgs } from "./object-safeguard.js";
+import { validateAnalyticModel } from "./am-validate.js";
+import { replicationIsNewWarning, replicationTargets } from "./object-tools.js";
 import { checkedCliReadOutput } from "./read-safeguard.js";
 import {
   cliCacheDir,
@@ -197,7 +199,46 @@ export type CliRunResult = {
   cache_hit?: boolean;
   /** Non-JSON notice lines the CLI printed before its JSON output (removed from stdout). */
   cli_notices?: string[];
+  /** Checks run after a successful save (e.g. replication flow target tables exist). */
+  post_checks?: Record<string, unknown>;
 };
+
+/** DSP_AM_VALIDATION: warn (default) | block | off - local Analytic Model validation before create/update. */
+export function amValidationMode(env: NodeJS.ProcessEnv = process.env): "warn" | "block" | "off" {
+  const raw = env.DSP_AM_VALIDATION?.trim() || "warn";
+  if (raw === "warn" || raw === "block" || raw === "off") return raw;
+  throw new Error("DSP_AM_VALIDATION must be warn, block or off.");
+}
+
+/**
+ * Payload checks that do not change the command: Analytic Model design-time validation (E.3.x rules) and
+ * replication flow targets flagged isNew. Returns warnings; throws only for DSP_AM_VALIDATION=block.
+ */
+export function objectPayloadPreChecks(args: string[], cwd: string, checked: string | undefined): { warnings: string[]; parsed?: unknown } {
+  if (args[0] !== "objects" || !["create", "update"].includes(args[2])) return { warnings: [] };
+  if (args[1] !== "analytic-models" && args[1] !== "replication-flows") return { warnings: [] };
+  let parsed: unknown;
+  try { parsed = JSON.parse((checked ?? rawPayload(args, cwd)).replace(/^\uFEFF/, "")); } catch { return { warnings: [] }; }
+  const warnings: string[] = [];
+  if (args[1] === "replication-flows") {
+    const w = replicationIsNewWarning(replicationTargets(parsed));
+    if (w) warnings.push(w);
+    return { warnings, parsed };
+  }
+  const mode = amValidationMode();
+  if (mode === "off") return { warnings, parsed };
+  const index = args.indexOf("--technical-name");
+  const result = validateAnalyticModel(parsed, { name: index >= 0 ? args[index + 1] : undefined });
+  const lines = [...result.errors, ...result.warnings].map((f) => `AM validation ${f.severity} [${f.code}] ${f.path}: ${f.message}${f.fix ? ` Fix: ${f.fix}` : ""}`);
+  if (!result.valid && mode === "block") {
+    throw new Error(`Safeguard: analytic model validation failed (DSP_AM_VALIDATION=block), nothing was sent:\n${lines.slice(0, 20).join("\n")}\nUse validate_analytic_model for the full report incl. source view checks.`);
+  }
+  if (lines.length) {
+    warnings.push(...lines.slice(0, 20));
+    warnings.push("Payload-only Analytic Model check (no source views read). Run validate_analytic_model with space_id for representative key, compound key, measure and time dimension checks against the deployed sources.");
+  }
+  return { warnings, parsed };
+}
 
 export type CliStatus = {
   cli_available: boolean;
@@ -873,6 +914,7 @@ export async function datasphereCliRun(options: {
     throw new Error(`working_directory does not exist: ${cwd}`);
   }
   const payload = checkedObjectPayload(currentPolicy(), sanitized, cwd) ?? checkedConnectionPayload(currentPolicy(), sanitized, cwd);
+  const preChecks = objectPayloadPreChecks(sanitized, cwd, payload);
   const entry = resolveDatasphereEntry();
   if (!entry) {
     throw new Error("datasphere CLI not found. Install @sap/datasphere-cli globally or set DSP_CLI_PATH.");
@@ -895,7 +937,22 @@ export async function datasphereCliRun(options: {
     );
     return { ...value, cache_hit };
   }
-  return executeCli(sanitized, cwd, payload, entry, timeoutMs);
+  const result = await executeCli(sanitized, cwd, payload, entry, timeoutMs);
+  if (preChecks.warnings.length) result.warnings = [...preChecks.warnings, ...(result.warnings ?? [])];
+  const space = sanitized[sanitized.indexOf("--space") + 1];
+  if (result.ok && sanitized[1] === "replication-flows" && preChecks.parsed !== undefined && space) {
+    try {
+      const { verifyReplicationTargets } = await import("./object-ops.js");
+      const check = await verifyReplicationTargets(space, preChecks.parsed);
+      if (check) {
+        result.post_checks = { ...(result.post_checks ?? {}), replication_targets: check };
+        if (check.ok === false && typeof check.message === "string") result.warnings = [...(result.warnings ?? []), check.message];
+      }
+    } catch (e) {
+      result.post_checks = { ...(result.post_checks ?? {}), replication_targets: { checked: false, error: e instanceof Error ? e.message : String(e) } };
+    }
+  }
+  return result;
 }
 
 async function executeCli(

@@ -42,6 +42,8 @@ const tenantSchema = z.object({
     writeSpaces: spaceList.optional(),
     writeObjectPrefixes: prefixList.optional(),
     readObjectPrefixes: prefixList.optional(),
+    /** DSP_PROTECTED_OBJECT_PREFIXES: never create/update/delete/move these objects. */
+    protectedObjectPrefixes: prefixList.optional(),
   }).strict().optional(),
   identity: z.object({ mode: z.enum(["shared", "per-user"]) }).strict().optional(),
   /** Token file for the shared identity; "none" = memory only. Default: <root>/.token.<id>.json */
@@ -117,6 +119,7 @@ export function buildTenant(entry: TenantFileEntry, baseDir: string, root = conf
     DSP_ALLOWED_WRITE_SPACES: (p.writeSpaces ?? []).join(","),
     DSP_ALLOW_WRITE_OBJECT_PREFIXES: (p.writeObjectPrefixes ?? []).join(","),
     DSP_ALLOW_READ_OBJECT_PREFIXES: (p.readObjectPrefixes ?? []).join(","),
+    DSP_PROTECTED_OBJECT_PREFIXES: (p.protectedObjectPrefixes ?? []).join(","),
   });
   const rawTokenFile = entry.tokenFile?.trim();
   const tokenFile = rawTokenFile?.toLowerCase() === "none"

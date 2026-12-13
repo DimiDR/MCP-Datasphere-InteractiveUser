@@ -875,11 +875,44 @@ export async function getReplicationFlowObjectMessages(spaceId: string, technica
       return { log_id: run.logId, error: errorMessage(e) };
     }
   });
+  // Objects in ERROR/RETRYING/FAILED: name them explicitly and look for problem messages in the v2 task log
+  // (incl. nested child logs) of the latest run, which sometimes carries more than the v1 extended log.
+  const attention = datasets.filter((d) => /ERROR|FAIL|RETRY|CANCEL/i.test(`${String(d.status ?? "")} ${String(d.state ?? "")}`));
+  let v2Problems: { severity?: unknown; timestamp?: unknown; text?: unknown; details?: unknown }[] | undefined;
+  let v2Error: string | undefined;
+  const latest = runs.find((r) => r.logId != null);
+  if (attention.length && latest) {
+    try {
+      const v2 = await getTaskLogV2(spaceId, String(latest.logId));
+      v2Problems = [];
+      const walk = (node: unknown, depth: number) => {
+        if (depth > 6 || !node || typeof node !== "object") return;
+        if (Array.isArray(node)) { node.forEach((n) => walk(n, depth + 1)); return; }
+        const rec = node as Record<string, unknown>;
+        if (Array.isArray(rec.messages)) {
+          for (const m of rec.messages as LogMessage[]) {
+            if (m && String(m.severity ?? "").toUpperCase() !== "INFO" && v2Problems!.length < 100) {
+              v2Problems!.push({ severity: m.severity, timestamp: m.timestamp, text: m.text, ...(m.details ? { details: m.details } : {}) });
+            }
+          }
+        }
+        for (const [k, v] of Object.entries(rec)) if (k !== "messages") walk(v, depth + 1);
+      };
+      walk(v2.log, 0);
+    } catch (e) { v2Error = errorMessage(e); }
+  }
   return {
     space_id: spaceId,
     technical_name: technicalName,
     flow_status: st ?? status,
     objects: datasets,
+    objects_needing_attention: attention.length ? attention.map((d) => ({
+      ...d,
+      where_to_look: `Data Integration Monitor > Flows > ${technicalName} > object ${String(d.source ?? d.target ?? "")} > Object log (not exposed by the documented APIs).`,
+      typical_causes: "Source object not extractable or not authorized for the communication user (S/4HANA Cloud: authorization group/communication scenario), CDS view without key fields, or a mapped column that does not exist in the source (column list taken from another system/template).",
+    })) : undefined,
+    ...(v2Problems ? { latest_run_v2_problem_messages: v2Problems } : {}),
+    ...(v2Error ? { latest_run_v2_error: v2Error } : {}),
     runs: detailed,
     ...(historyError ? { history_error: historyError } : {}),
     object_log_availability: "The documented task log and replication flow status APIs (tenant discovery 2026.24) contain run-level messages only. The per-object 'Object log' shown in the Data Integration Monitor (e.g. source authorization errors) is not exposed there; check it in the monitor if problem_messages is empty although an object failed.",

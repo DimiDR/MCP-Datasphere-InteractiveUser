@@ -12,6 +12,11 @@ export type Folder = { technical_name: string; business_name: string | null; fol
 
 const PAGE = 200;
 
+/** Analytic models, fact models etc. have no CLI move-to-folder (discovery 2026.24). */
+export const NO_MOVE_HINT = "object not found in any type that supports move-to-folder. Analytic models, fact models and other types without a CLI move: " +
+  "put _meta.dependencies.folderAssignment = \"Folder_XXXXXXXX\" into definitions.<name> of the create payload (applied on create, read-back verified 13.12.2026), " +
+  "or call update_object with folder (the read-back reports whether SAP kept the assignment; on update SAP may discard it). Otherwise move it in the Data Builder.";
+
 function rows(result: CliRunResult, what: string): unknown[] {
   if (!result.ok || result.truncated || result.timed_out) {
     throw new Error(`${what} failed: ${(result.stderr || result.stdout).slice(0, 800) || `exit code ${result.exit_code}`}`);
@@ -154,7 +159,7 @@ export async function moveObjectsToFolder(options: {
   for (const obj of options.objects) {
     const type = obj.type ?? await detectType(options.spaceId, obj.technical_name);
     if (!type) {
-      results.push({ technical_name: obj.technical_name, ok: false, error: "object not found in any type that supports move-to-folder" });
+      results.push({ technical_name: obj.technical_name, ok: false, error: NO_MOVE_HINT });
       continue;
     }
     try {

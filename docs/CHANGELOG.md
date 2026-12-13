@@ -5,6 +5,76 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 [Semantic Versioning](https://semver.org/). Entries before 1.4.0 were reconstructed from the Git history;
 the package version stayed at 1.3.0 during that period, so they are grouped by date.
 
+## [2.3.0] - 2026-12-13
+
+Bestehende Objekte ändern (`update`), Analytic-Model-Validierung vor dem Deploy und Diagnose-Werkzeuge. Schließt bzw.
+verbessert Punkte aus `MCP-Limitations.md` (Lieken Baustein 1–3, 13.12.2026). 61 Tools.
+
+### Behoben
+- **`update` für alle Objekttypen** (Views, Local Tables, Analytic Models, Replication Flows, Task Chains, …; #2, #23):
+  `objects <type> update` lässt jetzt `--technical-name` zu und verlangt es. Die CLI ruft `PUT …/{technicalName}` auf
+  (Discovery: Pflicht-Pfadparameter); bisher lehnte der Safeguard die Option ab (`unsupported option --technical-name`) und
+  ohne sie fragte die CLI interaktiv nach. Fehlt die Option, wird sofort mit klarer Meldung abgelehnt.
+- Safeguards für `update`: der Payload muss genau das Objekt `--technical-name` in seiner Wurzel (`definitions`,
+  `replicationflows`, …) enthalten (kein Überschreiben unter falschem Namen), wird immer geprüft und als Snapshot an die
+  CLI gegeben; Schreibschalter, Write-Spaces und Write-Präfixe gelten unverändert. Löschen bleibt unverändert gesperrt.
+- `create` mit `--technical-name` und ein fehlgeschlagenes `create` auf ein bestehendes Objekt liefern jetzt einen Hinweis
+  auf `update` / `update_object` (#3).
+
+### Hinzugefügt
+- **`update_object`** (Scope `write`, #2, #3, #23): ändert ein bestehendes Objekt nicht-interaktiv. Verlangt
+  `confirm_overwrite: true`, prüft Existenz (sonst Fehler oder `upsert: true` → `create`), Payload-Name, optional
+  `no_deploy`, `folder` (setzt `_meta.dependencies.folderAssignment`, Read-Back meldet, ob SAP ihn übernommen hat, #8),
+  validiert Analytic Models vorher (blockiert bei Fehlern, außer `allow_validation_errors`) und liefert Vorher/Nachher-
+  Änderungs- und Deploy-Datum.
+- **`validate_analytic_model`** (Scope `read`, #11, #12, #21): lokale Design-Time-Prüfung der Regeln aus
+  `cli-knowledge` E.2.2/E.3.0–E.3.2, optional gegen die per CLI gelesenen Fakt-/Dimensionsquellen: Mapping-Attribut je
+  Dimension (`usedForDimensionSourceKey`, „no mapping attribute found for dimension“), FK-Texte/-Annotationen,
+  Representative Key bei Compound Keys, jeder Dimensionsschlüssel im Association-`on` gemappt und als Attribut
+  exponiert (z. B. `ControllingArea`, `ChartOfAccounts`), Join-Typen, generierte Zeitdimensionen
+  (`SAP.TIME.VIEW_DIMENSION_DAY` braucht eine `cds.Date`-Spalte, CALWEEK/CALMONTH sind DAY-Attribute), Measures existieren
+  und sind im Fakt Measures, keine doppelt gemappte Spalte, Hierarchie-Level, Variablen; listet Auxiliary Measures (#19).
+  Meldungen mit Pfad und konkretem Fix.
+- **Automatische AM-Prüfung** in `datasphere_cli_run` bei `objects analytic-models create/update`
+  (`DSP_AM_VALIDATION=warn|block|off`, Standard `warn`: Befunde in `warnings[]`).
+- **`DSP_PROTECTED_OBJECT_PREFIXES`** (tenants.json: `policy.protectedObjectPrefixes`): Objekte mit diesen Präfixen werden
+  nie angelegt, geändert, gelöscht oder verschoben – geprüft für `--technical-name` und alle Namen im Payload inkl.
+  Replication-Flow-Zieltabellen. Schützt z. B. im Data Builder korrigierte AMs (#21).
+- **Replication Flows, Zieltabellen mit `metadata.isNew: true`** (#1): Warnung vor dem Speichern; nach erfolgreichem
+  `create`/`update` prüft der MCP per `objects local-tables list`, ob die Zieltabellen existieren
+  (`post_checks.replication_targets`, fehlende Tabellen als Warnung mit Abhilfe).
+- **`read_object`** (Scope `read`, #10): kompakter Read ohne `editorSettings` (uiModel, 0,3–1,5 MB), optional weitere
+  Sektionen weglassen, bei Überlänge nur Strukturübersicht; enthält Änderungs-/Deploy-Datum.
+- **`get_object_deploy_status`** (Scope `read`, #22): Repository-Status (`--select technicalName,status`) plus
+  `modificationDate`/`deploymentDate` und `changes_not_deployed` für bis zu 25 Objekte.
+- **`validate_csv_for_local_table`** (Scope `read`, #18, #20): CSV-Vorprüfung gegen die Tabellendefinition (Header,
+  Pflicht-/Key-Spalten, doppelte Keys, Typen inkl. Decimal-Precision/Scale, Datum `YYYY-MM-DD`, String-Länge) und
+  Leerwerte: Der CSV-Upload speichert Leerstrings (auch `""`) als **NULL**; betroffene Spalten werden mit dem
+  NULL-toleranten Filter `(X = '' OR X IS NULL)` gemeldet. Zeilen hochladen kann der MCP nicht: weder CLI (Discovery
+  2026.10/2026.24) noch eine dokumentierte REST-API schreiben Local-Table-Inhalte; das Ergebnis nennt UI-Schritte und
+  Alternativen.
+- **`prepare_table_preview_view`** (Scope `read`, #7, #17, #24): erzeugt lokal den JSON-Payload einer für Consumption
+  freigegebenen SQL-View über eine Local Table, optional mit `<SPALTE>__STATE` (NULL/EMPTY/VALUE). Anlegen bleibt ein
+  expliziter `create`.
+- `get_replication_flow_object_messages` (#4): `objects_needing_attention` (Objekte in ERROR/RETRYING/FAILED mit
+  Fundstelle im Monitor und typischen Ursachen) und `latest_run_v2_problem_messages` aus dem v2-Task-Log inkl.
+  Kind-Logs. Das Objekt-Log des Monitors bleibt per dokumentierter API nicht verfügbar.
+- `move_objects_to_folder` / `move-to-folder` für Typen ohne CLI-Move (Analytic Models, Fact Models): klare Anleitung
+  (`folderAssignment` im Create-Payload oder `update_object` mit `folder`) statt „not found“ (#8).
+- Tests: `scripts/object-update.test.mjs` (Policy, Schutzpräfixe, Ende-zu-Ende gegen eine Fake-CLI ohne Tenant),
+  `scripts/am-validate.test.mjs`, `scripts/object-tools.test.mjs`. 170 Tests.
+
+### Geändert
+- Tests, die `update` ohne `--technical-name` autorisierten, wurden angepasst (die echte CLI kann das nicht
+  nicht-interaktiv). `docs/CLI.md`, `docs/OBJECT_PREPARATION.md`, `.env.example`, README aktualisiert. Status aller 24
+  Punkte: `docs/MCP-Limitations-Status-2.3.0.md`.
+
+### Bewusst nicht umgesetzt (SAP-seitig)
+- Zeilen in Local Tables schreiben (#18), Quellobjekte/-spalten einer Verbindung auflisten (#5, #14), Objekt-Log des
+  Monitors (#4), Load-Type-Enum „Initial Only“ ohne verifiziertes Template (#6), CDS-View ohne Key (#13), 403 auf nicht
+  freigegebene Views anderer Spaces (#15), Auxiliary Measures im `$metadata` (#19), ungespeicherte Editor-Entwürfe (#22).
+- Generator für Graphical-View-`uiModel` inkl. Union (#9, #16): MCP-seitig machbar, aber nicht Teil dieses Releases.
+
 ## [2.2.1] - 2026-12-12
 
 Fix: kein 90-Sekunden-Hänger mehr, wenn bei einem CLI-Befehl eine Pflichtoption fehlt. 55 Tools.

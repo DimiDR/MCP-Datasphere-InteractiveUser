@@ -16,8 +16,9 @@ no external reference-script directory or its configuration files are required.
 3. Review `changes`, `path_results`, `warnings` and the returned JSON `payload`.
 4. Only on an explicit user request, submit that payload to the existing guarded
    CLI runner with `objects <type> create/update --space ... --input <payload>`.
-   Use `--no-deploy` if saving without deployment is intended. The target name is
-   in the payload, not a create/update `--technical-name` flag.
+   Use `--no-deploy` if saving without deployment is intended. For create the
+   target name is only in the payload; update additionally needs
+   `--technical-name <same name>` (since 2.3.0, or use the `update_object` tool).
 5. Read back the saved object. Check actual folder metadata against the requested
    ID and, where necessary, the Data Builder UI. Do not report folder success
    based only on the save response.

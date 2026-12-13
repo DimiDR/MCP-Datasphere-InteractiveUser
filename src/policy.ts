@@ -11,6 +11,11 @@ export type Policy = Readonly<{
   writeSpaces: readonly string[];
   writeObjectPrefixes: readonly string[];
   readObjectPrefixes: readonly string[];
+  /**
+   * DSP_PROTECTED_OBJECT_PREFIXES: objects whose technical name starts with one of these prefixes are never
+   * created, updated, deleted or moved by this MCP (e.g. models that were fixed by hand in the Data Builder).
+   */
+  protectedObjectPrefixes: readonly string[];
 }>;
 
 export function parsePolicy(env: NodeJS.ProcessEnv): Policy {
@@ -45,7 +50,28 @@ export function parsePolicy(env: NodeJS.ProcessEnv): Policy {
     writeSpaces: Object.freeze([...new Set(spaces)]),
     writeObjectPrefixes: parsePrefixes("DSP_ALLOW_WRITE_OBJECT_PREFIXES"),
     readObjectPrefixes: parsePrefixes("DSP_ALLOW_READ_OBJECT_PREFIXES"),
+    protectedObjectPrefixes: parsePrefixes("DSP_PROTECTED_OBJECT_PREFIXES"),
   });
+}
+
+/** True when the name is protected by DSP_PROTECTED_OBJECT_PREFIXES (never written by this MCP). */
+export function objectNameProtected(policy: Policy, name: unknown): boolean {
+  const prefixes = policy.protectedObjectPrefixes ?? [];
+  return typeof name === "string" && prefixes.some((prefix) => name.startsWith(prefix));
+}
+
+export function assertNotProtected(policy: Policy, name: string, action = "change"): void {
+  if (objectNameProtected(policy, name)) {
+    throw new Error(`Safeguard: object '${name}' is protected by DSP_PROTECTED_OBJECT_PREFIXES; this MCP does not ${action} it. Change it in the Data Builder or remove the prefix from DSP_PROTECTED_OBJECT_PREFIXES.`);
+  }
+}
+
+/** Valid repository technical names accepted for --technical-name on writes. */
+export const TECHNICAL_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.\-]{0,99}$/;
+
+/** Root map of an object payload per CLI object type (where the object names are the keys). */
+export function payloadRoot(objectType: string): string {
+  return ({ "data-flows": "dataflows", "replication-flows": "replicationflows", "transformation-flows": "transformationflows", "task-chains": "taskchains" } as Record<string, string>)[objectType] ?? "definitions";
 }
 
 export function objectNameAllowed(policy: Policy, name: unknown, operation: Operation): boolean {
@@ -96,7 +122,7 @@ export function validateObjectPayload(policy: Policy, raw: string, objectType: s
   const isMap = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value);
   if (!isMap(payload)) throw new Error("Safeguard: object payload must be a JSON object.");
-  const root = ({ "data-flows": "dataflows", "replication-flows": "replicationflows", "transformation-flows": "transformationflows", "task-chains": "taskchains" } as Record<string, string>)[objectType] ?? "definitions";
+  const root = payloadRoot(objectType);
   if (!isMap(payload[root]) || !Object.keys(payload[root]).length) {
     throw new Error(`Safeguard: cannot determine object names; non-empty '${root}' required.`);
   }
@@ -182,7 +208,7 @@ export function authorizeCli(policy: Policy, args: string[]): string[] {
   if (args[0] === "spaces" && args[1] === "connections") return authorizeConnectionsCli(policy, args);
   const action = args[objects ? 2 : 1];
   const move = objects && action === "move-to-folder";
-  if (move && !movable.has(args[1])) return deny(`objects ${args[1]} has no move-to-folder command.`);
+  if (move && !movable.has(args[1])) return deny(`objects ${args[1]} has no move-to-folder command. Set _meta.dependencies.folderAssignment (Folder_XXXXXXXX) in definitions.<name> of the create payload, or use update_object with folder (read-back shows whether SAP kept it).`);
   if (!(objects && ["list", "read", "create", "update", "delete"].includes(action)) && !move &&
       !(spaces && ["list", "read"].includes(action))) {
     return deny(`command is not approved. Use objects <type> list/read/create/update/delete/move-to-folder or spaces list/read, or an extended command of the CLI discovery 2026.24 (users, global-roles, scoped-roles, dbusers, spaces create/save/delete/users, spaces connections delete, marketplace, catalog, configuration, tasks, job-status, workload, objects packages export) with ${EXTENDED_CLI_ENV}=true.`);
@@ -191,7 +217,8 @@ export function authorizeCli(policy: Policy, args: string[]): string[] {
   const valueFlags = new Set(["--space"]);
   const boolFlags = new Set<string>();
   if (objects && action === "list") ["--technical-names", "--filter", "--select", "--top", "--skip"].forEach((f) => valueFlags.add(f));
-  if (objects && ["read", "delete", "move-to-folder"].includes(action)) valueFlags.add("--technical-name");
+  // update is PUT .../{technicalName} in the CLI discovery: --technical-name is a required path parameter.
+  if (objects && ["read", "update", "delete", "move-to-folder"].includes(action)) valueFlags.add("--technical-name");
   if (move) valueFlags.add("--folder");
   if (objects && action === "read") valueFlags.add("--accept");
   if (operation === "write" && !move) {
@@ -214,6 +241,9 @@ export function authorizeCli(policy: Policy, args: string[]): string[] {
     if (seen.has(flag)) return deny(`duplicate option ${flag}.`);
     seen.add(flag);
     if (boolFlags.has(flag) && eq < 0) { output.push(flag); continue; }
+    if (flag === "--technical-name" && objects && action === "create") {
+      return deny("create takes the object name from the payload and has no --technical-name. To change an existing object use objects " + args[1] + " update --space <id> --technical-name <name> --file-path|--input <payload> (or the update_object tool).");
+    }
     if (!valueFlags.has(flag)) return deny(`unsupported option ${rawFlag}; use documented long options.`);
     const value = eq < 0 ? args[++i] : token.slice(eq + 1);
     if (!value || value.startsWith("-")) return deny(`missing value for ${flag}.`);
@@ -244,6 +274,19 @@ export function authorizeCli(policy: Policy, args: string[]): string[] {
       else output.push("--filter", filter);
       output.push("--select", "technicalName");
     }
+  }
+  if (objects && action === "update") {
+    const index = output.indexOf("--technical-name");
+    if (index < 0) {
+      return deny("objects " + args[1] + " update requires --technical-name <name of the existing object> (CLI: PUT .../{technicalName}); without it the SAP CLI prompts interactively. The payload must contain the same name. Use create for new objects.");
+    }
+    const name = output[index + 1];
+    if (args[1] === "folders" ? !FOLDER_NAME.test(name) : !TECHNICAL_NAME.test(name)) return deny("invalid --technical-name for update.");
+    if (args[1] !== "folders") assertObjectName(policy, name);
+  }
+  if (objects && ["update", "delete", "move-to-folder"].includes(action)) {
+    const index = output.indexOf("--technical-name");
+    if (index >= 0) assertNotProtected(policy, output[index + 1], action);
   }
   if (move) {
     const index = output.indexOf("--technical-name");

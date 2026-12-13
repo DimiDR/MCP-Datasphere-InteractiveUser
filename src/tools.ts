@@ -33,7 +33,11 @@ import { datasphereCliRun, datasphereCliStatus } from "./cli.js";
 import { listTableNames, tableTypes } from "./tables.js";
 import { createFolder, listFolders, moveObjectsToFolder } from "./folders.js";
 import { cliCreateConnection, cliEditConnection, cliGetConnection, cliListConnections, cliValidateConnection, connectionTypeIds } from "./connections.js";
-import { folderMovableTypes } from "./policy.js";
+import { folderMovableTypes, objectTypes } from "./policy.js";
+import { readFileSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
+import { objectDeployStatus, readObject, readObjectExport, updateObject, validateAnalyticModelRemote } from "./object-ops.js";
+import { buildTablePreviewView, validateCsvForTable } from "./object-tools.js";
 import { prepareObjectCopy, transformObjectTypes } from "./object-transform.js";
 import {
   cancelTaskChain,
@@ -103,7 +107,7 @@ export type ServerOptions = {
 };
 
 export const SERVER_NAME = "sap-datasphere-interactive-mcp";
-export const SERVER_VERSION = "2.2.1";
+export const SERVER_VERSION = "2.3.0";
 
 /**
  * Route every `server.tool(name, description, shape, handler)` registration through the options.
@@ -1046,7 +1050,7 @@ function registerTools(server: McpServer): void {
 
   server.tool(
     "move_objects_to_folder",
-    "Move one or more objects (or folders) into a folder, or to the Space root when folder is omitted (CLI: objects <type> move-to-folder). Only changes the repository folder: no save, no redeploy, no run. WRITE: requires DSP_ALLOW_WRITE=true, the Space in DSP_ALLOWED_WRITE_SPACES and matching DSP_ALLOW_WRITE_OBJECT_PREFIXES. Supported types: " + folderMovableTypes.join(", ") + " (analytic models etc. have no CLI move). If type is omitted it is detected by listing. Returns per-object results.",
+    "Move one or more objects (or folders) into a folder, or to the Space root when folder is omitted (CLI: objects <type> move-to-folder). Only changes the repository folder: no save, no redeploy, no run. WRITE: requires DSP_ALLOW_WRITE=true, the Space in DSP_ALLOWED_WRITE_SPACES and matching DSP_ALLOW_WRITE_OBJECT_PREFIXES. Supported types: " + folderMovableTypes.join(", ") + " (analytic models etc. have no CLI move: set _meta.dependencies.folderAssignment in the create payload, or update_object with folder). If type is omitted it is detected by listing. Returns per-object results.",
     {
       space_id: z.string().min(1).describe("Technical Space ID."),
       folder: z.string().regex(/^Folder_[A-Z]{8}$/).optional().describe("Target folder technical name; omit to move to the Space root."),
@@ -1063,6 +1067,157 @@ function registerTools(server: McpServer): void {
           objects: objects.map((o) => ({ technical_name: o.technical_name, type: o.type as (typeof folderMovableTypes)[number] | undefined })),
         });
         return { ...text(result), isError: (result.failed as number) > 0 ? true : undefined };
+      } catch (e) {
+        return err(e);
+      }
+    },
+  );
+
+  // ── Object lifecycle helpers (update, compact read, validation, diagnostics) ──
+
+  const writableObjectTypes = [...objectTypes].filter((t) => t !== "folders") as [string, ...string[]];
+  const loadTableDefinition = async (definition: string | undefined, spaceId: string | undefined, technicalName: string | undefined): Promise<unknown> => {
+    if (definition !== undefined) {
+      try { return JSON.parse(definition.replace(/^﻿/, "")); } catch { throw new Error("table_definition must be valid JSON (stdout of objects local-tables read)."); }
+    }
+    if (!spaceId || !technicalName) throw new Error("Pass table_definition, or space_id and technical_name of the local table.");
+    const exported = await readObjectExport("local-tables", spaceId, technicalName);
+    if (exported === undefined) throw new Error(`Local table '${technicalName}' was not found in Space '${spaceId}'.`);
+    return exported;
+  };
+
+  server.tool(
+    "update_object",
+    "Change an EXISTING repository object (views, local tables, analytic models, replication flows, task chains, ...) non-interactively via the official CLI `objects <type> update --technical-name <name>` (PUT .../{technicalName}). " +
+    "WRITE: DSP_ALLOW_WRITE=true, the Space in DSP_ALLOWED_WRITE_SPACES, matching DSP_ALLOW_WRITE_OBJECT_PREFIXES and not in DSP_PROTECTED_OBJECT_PREFIXES. Requires confirm_overwrite: true (overwrites the saved definition and, unless no_deploy, redeploys it). Never deletes. " +
+    "Checks that the payload defines exactly technical_name, that the object exists (upsert: true creates it instead), validates analytic models before sending (blocked on Data Builder errors unless allow_validation_errors), warns on replication targets flagged isNew and verifies they exist afterwards, optionally sets folder (_meta.dependencies.folderAssignment) and reports before/after modification/deployment dates. Only call when the user explicitly asks to change the object.",
+    {
+      object_type: z.enum(writableObjectTypes).describe("CLI object type, e.g. views, local-tables, analytic-models, replication-flows."),
+      space_id: z.string().min(1),
+      technical_name: z.string().min(1).describe("Existing object to overwrite; the payload must define the same name."),
+      payload: z.string().min(2).describe("Complete JSON object export (e.g. from read_object with omit_editor_settings=false, adapted)."),
+      confirm_overwrite: z.boolean().describe("Must be true: confirms the user asked to overwrite this object."),
+      upsert: z.boolean().optional().describe("Create the object if it does not exist (default false = error)."),
+      no_deploy: z.boolean().optional().describe("Save without deployment (--no-deploy)."),
+      validate: z.boolean().optional().describe("Analytic models: run validate_analytic_model checks before sending (default true)."),
+      allow_validation_errors: z.boolean().optional().describe("Send even if the analytic model validation reports errors (default false)."),
+      folder: z.string().regex(/^Folder_[A-Z]{8}$/).optional().describe("Set _meta.dependencies.folderAssignment; the read-back shows whether SAP kept it."),
+    },
+    async ({ object_type, space_id, technical_name, payload, confirm_overwrite, upsert, no_deploy, validate, allow_validation_errors, folder }) => {
+      try {
+        const result = await updateObject({
+          objectType: object_type, spaceId: space_id, technicalName: technical_name, payload, confirmOverwrite: confirm_overwrite,
+          upsert, noDeploy: no_deploy, validate, allowValidationErrors: allow_validation_errors, folder,
+        });
+        return { ...text(result), isError: result.ok === false ? true : undefined };
+      } catch (e) {
+        return err(e);
+      }
+    },
+  );
+
+  server.tool(
+    "read_object",
+    "Read a repository object definition (CLI objects <type> read) in compact form: editorSettings (Graphical View uiModel, often 0.3-1.5 MB) are omitted by default and replaced by their size; optional omit_sections; if still larger than max_chars only a structural summary (definitions, element names) is returned. Also returns modification/deployment dates found in the export. Read-only, same read safeguards as datasphere_cli_run. For update payloads of Graphical Views use omit_editor_settings=false.",
+    {
+      object_type: z.enum([...objectTypes] as [string, ...string[]]),
+      space_id: z.string().min(1),
+      technical_name: z.string().min(1),
+      omit_editor_settings: z.boolean().optional().describe("Default true."),
+      omit_sections: z.array(z.string().min(1)).max(10).optional().describe("Further top-level sections to drop, e.g. businessLayerDefinitions."),
+      max_chars: z.number().int().min(1000).max(2_000_000).optional().describe("Default 200000."),
+    },
+    async ({ object_type, space_id, technical_name, omit_editor_settings, omit_sections, max_chars }) => {
+      try {
+        return text(await readObject({ objectType: object_type, spaceId: space_id, technicalName: technical_name, omitEditorSettings: omit_editor_settings, omitSections: omit_sections, maxChars: max_chars }));
+      } catch (e) {
+        return err(e);
+      }
+    },
+  );
+
+  server.tool(
+    "validate_analytic_model",
+    "Design-time validation of an Analytic Model BEFORE create/update (the CLI has no validate command and deploys models the Data Builder rejects). Checks: AM type markers; every dimension has a mapping attribute (usedForDimensionSourceKey, 'no mapping attribute found for dimension'), FK text/annotations; dimension views with compound keys have @ObjectModel.representativeKey and every key is mapped in the association with an exposed mapping attribute (e.g. ControllingArea, ChartOfAccounts); association column types; generated time dimensions (SAP.TIME.VIEW_DIMENSION_DAY needs a cds.Date column; CALWEEK/CALMONTH are DAY attributes); measures exist and are measures in the fact view, no duplicate measure columns; dimension attributes, hierarchy levels and variables reference existing columns; lists auxiliary measures. " +
+    "Pass payload (JSON export) and/or space_id + technical_name (reads the deployed model). With space_id the fact/dimension sources are read read-only (views, then local/remote tables) for the source checks. Read-only; nothing is changed. Returns errors/warnings with path and fix.",
+    {
+      payload: z.string().optional().describe("Analytic model JSON (definitions + businessLayerDefinitions). Omit to read technical_name from space_id."),
+      space_id: z.string().min(1).optional().describe("Space of the model; also used to read the sources unless source_space_id is given."),
+      technical_name: z.string().min(1).optional(),
+      source_space_id: z.string().min(1).optional(),
+      fetch_sources: z.boolean().optional().describe("Read fact/dimension source definitions (default true when a Space is known)."),
+    },
+    async ({ payload, space_id, technical_name, source_space_id, fetch_sources }) => {
+      try {
+        return text(await validateAnalyticModelRemote({ payload, spaceId: space_id, technicalName: technical_name, sourceSpaceId: source_space_id, fetchSources: fetch_sources }));
+      } catch (e) {
+        return err(e);
+      }
+    },
+  );
+
+  server.tool(
+    "get_object_deploy_status",
+    "Design-time vs runtime check for up to 25 objects of one type: repository status from the CLI list (--select technicalName,status, e.g. Deployed / Changes to Deploy) plus modificationDate/deploymentDate from the saved definition and changes_not_deployed. Use after changes in the Data Builder to see whether they were saved AND deployed. Unsaved editor drafts are invisible to every API. Read-only.",
+    {
+      space_id: z.string().min(1),
+      object_type: z.enum([...objectTypes] as [string, ...string[]]),
+      technical_names: z.array(z.string().min(1)).min(1).max(25),
+      include_dates: z.boolean().optional().describe("Read each object for dates (default true)."),
+    },
+    async ({ space_id, object_type, technical_names, include_dates }) => {
+      try {
+        return text(await objectDeployStatus({ spaceId: space_id, objectType: object_type, technicalNames: technical_names, includeDates: include_dates }));
+      } catch (e) {
+        return err(e);
+      }
+    },
+  );
+
+  server.tool(
+    "validate_csv_for_local_table",
+    "Check a CSV file against a local table definition BEFORE the manual Data Builder upload: header vs columns, required/key columns, duplicate keys, types (integer, decimal precision/scale, date YYYY-MM-DD, timestamp, boolean, string length) and empty cells. Empty strings (also quoted \"\") are stored as NULL by the CSV uploader: affected columns are listed with the NULL-tolerant filter to use (X = '' OR X IS NULL). " +
+    "This MCP cannot upload rows: neither the SAP Datasphere CLI nor a documented REST API writes local table data (result.upload explains the UI steps and alternatives). Read-only; the table definition is read with the CLI or passed in.",
+    {
+      csv: z.string().optional().describe("CSV content (header row first)."),
+      file_path: z.string().optional().describe("Local CSV file (stdio only; absolute or relative to the server working directory)."),
+      delimiter: z.string().length(1).optional().describe("Default ','."),
+      table_definition: z.string().optional().describe("JSON of objects local-tables read; alternatively space_id + technical_name."),
+      space_id: z.string().min(1).optional(),
+      technical_name: z.string().min(1).optional(),
+    },
+    async ({ csv, file_path, delimiter, table_definition, space_id, technical_name }) => {
+      try {
+        if ((csv === undefined) === (file_path === undefined)) throw new Error("Pass exactly one of csv or file_path.");
+        let content = csv;
+        if (file_path !== undefined) {
+          if (currentContext().transport === "http") throw new Error("file_path is not available over HTTP; pass csv content.");
+          content = readFileSync(resolvePath(file_path), "utf8");
+        }
+        const definition = await loadTableDefinition(table_definition, space_id, technical_name);
+        return text(validateCsvForTable(definition, content!, { delimiter, tableName: technical_name }));
+      } catch (e) {
+        return err(e);
+      }
+    },
+  );
+
+  server.tool(
+    "prepare_table_preview_view",
+    "Local tables are not readable through the consumption API (HTTP 403 even with @DataWarehouse.consumption.external). This tool builds - locally, without saving anything - the JSON of a SQL view that selects all columns of the table and is exposed for consumption, optionally with <COL>__STATE diagnostic columns (NULL / EMPTY / VALUE) to distinguish NULL from empty strings. " +
+    "Create it explicitly afterwards in the same Space with datasphere_cli_run objects views create, then use count_relational_entity / query_relational_entity on the view. Read-only.",
+    {
+      view_name: z.string().min(1).describe("Technical name of the new view (must match write prefixes when it is created)."),
+      table_definition: z.string().optional().describe("JSON of objects local-tables read; alternatively space_id + technical_name."),
+      space_id: z.string().min(1).optional(),
+      technical_name: z.string().min(1).optional(),
+      null_empty_columns: z.union([z.array(z.string().min(1)).max(50), z.literal("all-strings")]).optional().describe("Columns for NULL/EMPTY/VALUE flags, or all-strings."),
+      label: z.string().max(120).optional(),
+    },
+    async ({ view_name, table_definition, space_id, technical_name, null_empty_columns, label }) => {
+      try {
+        const definition = await loadTableDefinition(table_definition, space_id, technical_name);
+        return text(buildTablePreviewView(definition, { viewName: view_name, tableName: technical_name, label, nullEmptyColumns: null_empty_columns }));
       } catch (e) {
         return err(e);
       }
@@ -1123,7 +1278,7 @@ function registerTools(server: McpServer): void {
     "datasphere_cli_run",
     "For technical table inventories use list_table_names FIRST. Valid CLI table types are local-tables and remote-tables, NOT tables. Object list returns only one page (default --top 25); use explicit --top/--skip and list_page.raw_count to detect the end. " +
     "Replication flows: objects replication-flows create/update uses root replicationflows and kind sap.dis.replicationflow; every delta replication task needs an explicit deltaCheckInterval (seconds) >= DSP_MIN_DELTA_INTERVAL_SECONDS (default 3600) or the command is rejected - NEVER use 0 (continuous extraction). harvest a matching working read export rather than inventing connector metadata. Write prefixes also apply to nested target table names. Structure/workflow: cli-knowledge/csn-structure/F-replication-flow-definition-format.md. " +
-    "Run ONE approved official datasphere CLI command via argv. Approved commands (everything else is rejected): objects <type> list/read/create/update/delete (types incl. local-tables, remote-tables, logical-tables, views, analytic-models, packages, flows, task-chains, folders ...); objects <type> move-to-folder (--technical-name, optional --folder; folders: prefer list_folders/create_folder/move_objects_to_folder); spaces list/read; spaces connections list/get/validate (read) and create/edit (write + connections scope, payload only via --file-path; deleting connections is not approved; prefer the cli_*_connection tools). Explicit --space required except spaces list. Delete accepts --force and --delete-anyway (also deletes when other objects depend on it) and needs DSP_ALLOW_DELETE=true. Use long options (or -y for space). DSP_ALLOW_READ/WRITE/DELETE, DSP_ALLOWED_WRITE_SPACES (comma-separated) and optional DSP_ALLOW_WRITE_OBJECT_PREFIXES (e.g. ABZ*,HRA) are enforced before execution. Name restrictions apply to create/update payload definitions and delete technical names; all submitted objects must match. Independent DSP_ALLOW_READ_OBJECT_PREFIXES restrict object reads, lists and consumption queries; write prefixes do not grant read access. With read prefixes, spaces read and custom CLI list select are blocked. ONE OF ONLY TWO CLI tools — pass args as a string array after `datasphere`, e.g. [\"spaces\",\"list\"] or [\"objects\",\"views\",\"create\",\"--space\",\"X\",\"--file-path\",\"view.json\"]. Uses this MCP's Interactive token (temp secrets file); do not pass secrets/login. For rows use query_analytical_model / query_relational_entity. CSN shapes: cli-knowledge/csn-structure/; examples: cli-knowledge/examples/; commands/pitfalls: cli-knowledge/logic/. Graphical views need editorSettings.uiModel or the Data Builder canvas stays empty (tool returns warnings[]). Extended commands of discovery 2026.24 (users, global-roles, scoped-roles, dbusers, spaces create/save/delete/users, spaces connections delete, marketplace, catalog data-products, configuration, tasks chains/replication-flows/logs/consent, job-status, workload, objects packages export) are locked unless DSP_ALLOW_EXTENDED_CLI=true; then reads need DSP_ALLOW_READ, writes DSP_ALLOW_WRITE, deletes DSP_ALLOW_DELETE, and over HTTP the admin role. login/logout/config/help are always blocked.",
+    "update of an EXISTING object needs --technical-name <name> (same name as in the payload; prefer the update_object tool); create is not an upsert. Analytic model create/update payloads are validated locally (DSP_AM_VALIDATION=warn|block|off, findings in warnings[]); replication flow targets flagged isNew are checked after the save (post_checks). Run ONE approved official datasphere CLI command via argv. Approved commands (everything else is rejected): objects <type> list/read/create/update/delete (types incl. local-tables, remote-tables, logical-tables, views, analytic-models, packages, flows, task-chains, folders ...); objects <type> move-to-folder (--technical-name, optional --folder; folders: prefer list_folders/create_folder/move_objects_to_folder); spaces list/read; spaces connections list/get/validate (read) and create/edit (write + connections scope, payload only via --file-path; deleting connections is not approved; prefer the cli_*_connection tools). Explicit --space required except spaces list. Delete accepts --force and --delete-anyway (also deletes when other objects depend on it) and needs DSP_ALLOW_DELETE=true. Use long options (or -y for space). DSP_ALLOW_READ/WRITE/DELETE, DSP_ALLOWED_WRITE_SPACES (comma-separated) and optional DSP_ALLOW_WRITE_OBJECT_PREFIXES (e.g. ABZ*,HRA) are enforced before execution. Name restrictions apply to create/update payload definitions and delete technical names; all submitted objects must match. Independent DSP_ALLOW_READ_OBJECT_PREFIXES restrict object reads, lists and consumption queries; write prefixes do not grant read access. With read prefixes, spaces read and custom CLI list select are blocked. ONE OF ONLY TWO CLI tools — pass args as a string array after `datasphere`, e.g. [\"spaces\",\"list\"] or [\"objects\",\"views\",\"create\",\"--space\",\"X\",\"--file-path\",\"view.json\"]. Uses this MCP's Interactive token (temp secrets file); do not pass secrets/login. For rows use query_analytical_model / query_relational_entity. CSN shapes: cli-knowledge/csn-structure/; examples: cli-knowledge/examples/; commands/pitfalls: cli-knowledge/logic/. Graphical views need editorSettings.uiModel or the Data Builder canvas stays empty (tool returns warnings[]). Extended commands of discovery 2026.24 (users, global-roles, scoped-roles, dbusers, spaces create/save/delete/users, spaces connections delete, marketplace, catalog data-products, configuration, tasks chains/replication-flows/logs/consent, job-status, workload, objects packages export) are locked unless DSP_ALLOW_EXTENDED_CLI=true; then reads need DSP_ALLOW_READ, writes DSP_ALLOW_WRITE, deletes DSP_ALLOW_DELETE, and over HTTP the admin role. login/logout/config/help are always blocked.",
     {
       args: z
         .array(z.string())

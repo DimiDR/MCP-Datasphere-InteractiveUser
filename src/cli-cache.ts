@@ -36,6 +36,12 @@ export function cliFailureHints(stdout: string, stderr: string): string[] {
   if (/\b401\b|unauthorized/.test(message)) {
     hints.push("CLI got 401 Unauthorized. Call login_interactive and retry; if it persists, check auth_status.");
   }
+  if (message.includes("failed to create an object")) {
+    hints.push("create is not an upsert: it fails when an object with this technical name already exists (or the payload is invalid). To change an existing object use objects <type> update --space <id> --technical-name <name> --file-path|--input <payload>, or the update_object tool (confirm_overwrite: true; upsert: true creates it if missing).");
+  }
+  if (message.includes("failed to update") || (message.includes("failed to read") && message.includes("update"))) {
+    hints.push("update only changes an existing object: check --technical-name, that the payload defines the same name, and that the object exists in this Space (read_object / objects <type> list --technical-names).");
+  }
   return hints;
 }
 
