@@ -8,6 +8,26 @@ The package version stayed at 1.3.0 during that period, so those entries are gro
 ## [Unreleased]
 
 ### Added
+- **`audit_model_data`** (scope `read`, 63 tools): read-only data audit of a deployed Analytic Model or consumption
+  view. Reconciles measure totals with the source view (`AUDIT_SOURCE_TOTAL_MISMATCH`, diff and %), checks dimension
+  fan-out / double counting (`AUDIT_DIMENSION_FANOUT`), `''` vs `NULL` members (`AUDIT_EMPTY_VS_NULL_SPLIT`),
+  association foreign keys that are empty or missing in the dimension master data (`AUDIT_ASSOCIATION_NULL_KEYS`,
+  `AUDIT_ASSOCIATION_ORPHAN_KEYS`) and repeated pre-aggregated helper values (`AUDIT_REPEATED_MEASURE_WARNING`).
+  Source, measures and dimensions are auto-detected from the definition; `filter`, `max_dimensions` (default 8,
+  1–25) and `tolerance` (default 0.01). HTTP 400/403/404 and missing metadata degrade into `skipped[]`. The tenant
+  access is behind an injectable `AuditAdapter` (`src/model-audit.ts`, real adapter in `src/model-audit-adapter.ts`).
+- **MCP server instructions** (`SERVER_INSTRUCTIONS`): every client receives the validate → deploy → audit workflow on
+  `initialize`; `datasphere_cli_run`, `update_object`, `validate_view`, `validate_analytic_model` and
+  `audit_model_data` carry matching `WORKFLOW:` hints.
+- **`DSP_VIEW_VALIDATION=strict`**: blocks `objects views create/update` (before the CLI is spawned) and
+  `update_object` for views (before the write, also with `validate: false`) when a definite view/layout bug is found
+  (`STRICT_BLOCKING_CODES`: connector offset/stub, unreadable uiModel, missing/invalid representative key or compound
+  key sequence, NULL association keys). UI mismatch warnings and info never block. Shared helpers
+  `viewValidationMode`, `strictBlockingFindings` and `formatStrictBlockError` in `src/view-validate.ts`.
+
+### Changed
+- `update_object` now honours `DSP_VIEW_VALIDATION=off` for views (previously the view checks always ran unless
+  `validate: false`).
 - **`validate_view`** (scope `read`, 62 tools): local design-time check of a view payload or a saved view. Warnings
   only, never blocks. Checks Graphical View `uiModel` connector lines that start away from the source node or are
   stubs (`VIEW_UI_CONNECTOR_OFFSET`, `VIEW_UI_CONNECTOR_STUB`; operator symbols are ~48 px wide, not 160), compound-key
@@ -27,6 +47,8 @@ The package version stayed at 1.3.0 during that period, so those entries are gro
   key. All three are warnings.
 
 ### Documentation
+- `tool-reference.md` (`audit_model_data`, strict view validation, server instructions), `getting-started.md`,
+  `README.md`, `cli-knowledge/logic/workflows.md` (quality loop) and E.2.3b (strict mode).
 - `cli-knowledge` E.2.3b (dimension keys, NULL foreign keys, association badge, uiModel connector geometry), E.3.1
   (exact association names) and `validated-findings.md`.
 

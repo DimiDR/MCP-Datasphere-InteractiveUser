@@ -364,14 +364,15 @@ test("search_catalog rejects a foreign nextLink", async () => {
 
 // ── policy matrix ────────────────────────────────────────────────────────
 
-test("policy matrix covers all 62 tools; get_relational_metadata is classified like the read tools", async () => {
+test("policy matrix covers all 63 tools; get_relational_metadata is classified like the read tools", async () => {
   const { TOOL_SCOPES, toolMayWrite, requiredScopes } = await import("../dist/tool-policy.js");
   const { allToolNames } = await import("../dist/tools.js");
   const names = allToolNames();
-  assert.equal(names.length, 62);
+  assert.equal(names.length, 63);
   assert.ok(names.includes("get_relational_metadata"));
   assert.deepEqual(Object.keys(TOOL_SCOPES).sort(), [...names].sort());
-  for (const tool of ["get_relational_metadata", "query_relational_entity", "get_analytical_fields", "query_analytical_model"]) {
+  assert.ok(names.includes("audit_model_data"));
+  for (const tool of ["get_relational_metadata", "query_relational_entity", "get_analytical_fields", "query_analytical_model", "audit_model_data", "validate_view", "validate_analytic_model"]) {
     assert.equal(TOOL_SCOPES[tool], "read");
     assert.equal(toolMayWrite(tool, {}), false);
     assert.deepEqual(requiredScopes(tool, {}), ["read"]);

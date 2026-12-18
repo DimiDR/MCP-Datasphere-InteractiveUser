@@ -1,6 +1,6 @@
 # Tool reference
 
-Version 2.3.1 registers **61 tools**; the unreleased version adds `validate_view` (**62 tools**). This page lists every tool with its purpose, its parameters and a short example. Parameter names, types, limits and defaults are taken from the tool registrations in `src/tools.ts`, and scopes from `src/tool-policy.ts`.
+Version 2.3.1 registers **61 tools**; the unreleased version adds `validate_view` and `audit_model_data` (**63 tools**). This page lists every tool with its purpose, its parameters and a short example. Parameter names, types, limits and defaults are taken from the tool registrations in `src/tools.ts`, and scopes from `src/tool-policy.ts`.
 
 Conventions:
 
@@ -9,6 +9,7 @@ Conventions:
 - With several tenants configured, every tool also accepts an optional `tenant` argument (see [getting-started.md](getting-started.md#several-tenants-tenantsjson)). It is mandatory for tools that can change tenant state, and on the `/multi/mcp` route.
 - `space_id` / `asset_id` marked as optional fall back to `DSP_SPACE_ID` / `DSP_ASSET_ID` (or `defaultSpaceId` / `defaultAssetId` of the tenant).
 - All results are compact JSON. Errors are returned as `isError: true` with a message, never as an empty result.
+- On `initialize` the server sends `instructions` (`SERVER_INSTRUCTIONS` in `src/tools.ts`) to every client: validate views/Analytic Models after create/update and fix findings, run `audit_model_data` after deployment, and the optional `DSP_VIEW_VALIDATION=strict` mode. The view/AM write and validation tools repeat this as a `WORKFLOW:` hint in their descriptions.
 
 Contents:
 
@@ -273,7 +274,7 @@ Rules:
 - Create/update payloads (exactly one `--file-path` or `--input`) are parsed, checked against every safeguard and handed to the CLI as a private snapshot. All object names, including replication flow targets, must match the write prefixes and must not be protected.
 - `objects analytic-models create/update` payloads are validated locally (`DSP_AM_VALIDATION`). Replication flow targets flagged `isNew` produce a warning before the save and a `post_checks.replication_targets` result after it.
 - Graphical views without `editorSettings.uiModel` produce a warning (the Data Builder canvas stays empty).
-- `objects views create/update` payloads get the `validate_view` checks as warnings (`DSP_VIEW_VALIDATION=warn|off`, default `warn`; never blocks).
+- `objects views create/update` payloads get the `validate_view` checks (`DSP_VIEW_VALIDATION=warn|strict|off`, default `warn`). `warn` adds the findings to `warnings[]`; `strict` rejects the command **before the CLI runs** when a blocking finding is present (see [Strict view validation](#strict-view-validation-dsp_view_validationstrict)); `off` skips the checks.
 - A missing required option of an extended command is rejected immediately instead of hanging on an interactive CLI prompt. If the CLI still prompts, it is stopped and the result contains `interactive_prompt`.
 - `login`, `logout`, `config` and `help` are always blocked.
 - Output is UTF-8 decoded, token-like values are redacted, and very large output is truncated (2,000,000 characters). CLI notices such as "Your local CLI installation is outdated" are moved to `cli_notices`.
@@ -298,11 +299,11 @@ Scope `write`. Changes an **existing** object non-interactively with `objects <t
 | `confirm_overwrite` | boolean | yes | – | Must be `true`. Confirms that the user asked to overwrite this object |
 | `upsert` | boolean | no | `false` | Create the object if it does not exist (otherwise: error, nothing changed) |
 | `no_deploy` | boolean | no | `false` | Save without deployment (`--no-deploy`) |
-| `validate` | boolean | no | `true` | Analytic models: run the `validate_analytic_model` checks first (blocks on errors). Views: run the `validate_view` checks (warnings in `warnings[]` and `view_validation`, never blocks) |
+| `validate` | boolean | no | `true` | Analytic models: run the `validate_analytic_model` checks first (blocks on errors). Views: run the `validate_view` checks (warnings in `warnings[]` and `view_validation`; with `DSP_VIEW_VALIDATION=strict` blocking findings return `ok: false`, `blocked_by_validation: true`, `blocking_codes` and nothing is sent; `validate: false` does not bypass strict) |
 | `allow_validation_errors` | boolean | no | `false` | Send even if the validation reports errors |
 | `folder` | `Folder_XXXXXXXX` | no | – | Sets `_meta.dependencies.folderAssignment`. The read-back shows whether SAP kept it. Without `folder` (and without `_meta` in the payload) the current folder assignment stays unchanged |
 
-Sequence: safeguards (write switch, Space, prefixes, protected prefixes) → payload name check → existence check (or create with `upsert`) → analytic model validation (blocks on errors) → save → read-back with `before`/`after`, folder result and replication target check.
+Sequence: safeguards (write switch, Space, prefixes, protected prefixes) → payload name check → existence check (or create with `upsert`) → analytic model validation (blocks on errors) / view validation (`DSP_VIEW_VALIDATION`: `strict` blocks, `warn` warns, `off` skips) → save → read-back with `before`/`after`, folder result and replication target check.
 
 `before` and `after` contain the repository status of the CLI list (`status`: `Deployed`, or `LocalChangesToDeploy` = saved but not deployed, e.g. with `no_deploy`), `changes_not_deployed` derived from it, and `modification_date`/`deployment_date`/`dates_available` from the export. SQL views and local tables carry no timestamps (`dates_available: false`). Confirmed live: `confirm_overwrite` missing or `false` is rejected; an update with `folder` keeps the folder; `upsert: true` creates new views including the folder.
 
@@ -382,7 +383,7 @@ Checks (see [architecture.md](architecture.md#analytic-models) for the modeling 
 ```
 
 ### `validate_view`
-Scope `read`. Design-time check of a view payload (SQL or Graphical View) before create/update, or of a saved view. Read-only. All findings are **warnings** (or info) with JSON path and fix; they never block a write. The same checks run automatically on `objects views create/update` through `datasphere_cli_run` (`DSP_VIEW_VALIDATION=warn|off`) and in `update_object` for views.
+Scope `read`. Design-time check of a view payload (SQL or Graphical View) before create/update, or of a saved view. Read-only. All findings are **warnings** (or info) with JSON path and fix. The same checks run automatically on `objects views create/update` through `datasphere_cli_run` and in `update_object` for views (`DSP_VIEW_VALIDATION=warn|strict|off`); only in `strict` mode do the blocking codes below stop the write. Run it after every view create/update, and `audit_model_data` after deployment.
 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
@@ -406,6 +407,55 @@ Scope `read`. Design-time check of a view payload (SQL or Graphical View) before
 
 ```json
 { "space_id": "MY_SPACE", "technical_name": "SALES_H_PRODUCT" }
+```
+
+#### Strict view validation (`DSP_VIEW_VALIDATION=strict`)
+
+| Mode | `datasphere_cli_run` `objects views create/update` | `update_object` (views) |
+|---|---|---|
+| `warn` (default) | Findings in `warnings[]`; the view is sent | Findings in `warnings[]` / `view_validation`; the view is saved |
+| `strict` | Blocking finding → error before the CLI is spawned, nothing is sent | Blocking finding → `ok: false`, `blocked_by_validation: true`, `blocking_codes`, nothing is sent (also with `validate: false`) |
+| `off` | No view checks | No view checks |
+
+Blocking codes in strict mode (`STRICT_BLOCKING_CODES` in `src/view-validate.ts`): `VIEW_UI_CONNECTOR_OFFSET`, `VIEW_UI_CONNECTOR_STUB`, `VIEW_UI_MODEL_UNREADABLE`, `VIEW_DIMENSION_REPRESENTATIVE_KEY_MISSING`, `VIEW_DIMENSION_REPRESENTATIVE_KEY_INVALID`, `VIEW_DIMENSION_COMPOUND_KEY_SEQUENCE_MISSING`, `VIEW_DIMENSION_COMPOUND_KEY_SEQUENCE_INVALID`, `VIEW_ASSOCIATION_KEY_NULL_CONSTANT`. All other findings (`VIEW_UI_ASSOCIATIONS_NOT_DRAWN`, `VIEW_UI_REPRESENTATIVE_KEY_MISMATCH`, `VIEW_UI_COMPOUND_KEY_SEQUENCE_MISMATCH`, `VIEW_PAYLOAD`, ...) stay non-blocking warnings/info. The error lists the blocking codes with path and fix, and names `DSP_VIEW_VALIDATION=warn` as the operator override. Unknown values mean `warn`.
+
+### `audit_model_data`
+Scope `read`. Read-only **data** audit of a deployed Analytic Model or consumption view. It complements the design-time checks (`validate_view`, `validate_analytic_model`): those check the definition, this checks the numbers the deployed object returns. Run it after deploying an Analytic Model or consumption view.
+
+| Parameter | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `space_id` | string | yes | – | Space of the audited object |
+| `technical_name` | string | yes | – | Analytic Model or consumption view (exposed for consumption) |
+| `source_name` | string | no | auto | Source view for the total reconciliation (relational consumption). Default: first fact source of the Analytic Model, or the `FROM` entity of the view (left-most entity of a join; unions have no single source) |
+| `measures` | string[] (max 20) | no | auto | Default: base fact-source measures of the model (not auxiliary, not restricted/calculated; AM measure → mapped source column), or the summable measures of the view (`@AnalyticsDetails.measureType` / `@Aggregation.default: SUM`, else numeric non-key, non-foreign-key columns). Falls back to the consumption `$metadata` |
+| `dimensions` | string[] (max 25) | no | auto | Default: association foreign key columns first, then key columns, then other attributes; capped by `max_dimensions` |
+| `filter` | string | no | – | OData `$filter` applied to every query (target, source, counts, samples), e.g. `CALYEAR eq '2025'` |
+| `max_dimensions` | integer 1–25 | no | `8` | Dimensions audited; the rest is listed in `skipped[]` |
+| `tolerance` | number ≥ 0 | no | `0.01` | Absolute tolerance for total comparisons |
+
+With several tenants the usual optional `tenant` argument is added automatically (read tool: default tenant when omitted).
+
+| Code | Severity | Check |
+|---|---|---|
+| `AUDIT_SOURCE_TOTAL_MISMATCH` | error | Total of a measure in the object differs from the source by more than `tolerance`; `details` has `target`, `source`, `diff` (target − source) and `diff_pct` |
+| `AUDIT_DIMENSION_FANOUT` | error / warning | The sum over the members of one dimension differs from the overall total: higher = double counting (dimension with duplicate keys, join not on the full key; error with `factor`), lower = rows not assigned to any member (warning) |
+| `AUDIT_EMPTY_VS_NULL_SPLIT` | warning | A dimension has both `''` and `NULL` members (two blank rows in drilldowns; typical for unions) |
+| `AUDIT_ASSOCIATION_NULL_KEYS` | warning | Rows with a `NULL` or `''` foreign key of an association (count and percentage) |
+| `AUDIT_ASSOCIATION_ORPHAN_KEYS` | warning | Distinct foreign key values (or compound key tuples) without a member in the target dimension view; sample of up to 20 values |
+| `AUDIT_REPEATED_MEASURE_WARNING` | warning | In a row sample (1000 rows) the same non-zero value repeats on ≥ 4 rows and on ≥ 50 % of the non-zero rows (or with a distinct-value ratio ≤ 10 %): a pre-aggregated helper value that inflates by up to that factor when summed. `±1` (counter measures) is ignored |
+
+How it queries: Analytic Models through the analytical consumption API (aggregation via `$select`), views, sources and dimension views through the relational consumption API (`$apply` `groupby`/`aggregate`, `$count`, `$select`/`$filter`). Associations are taken from the view itself, or for an Analytic Model from its fact source. Definitions are read with the guarded CLI read. All reads use the current user's authorizations and the read safeguards.
+
+Graceful degradation: HTTP 400 (unsupported query, e.g. `$apply` or a filter column the source does not have), 403, 404, objects not exposed for consumption, missing CSN or too many dimension members never fail the audit; each affected check is listed in `skipped[]` as `{ check, target, reason }`.
+
+Result: `status` (`ok` | `warnings` | `errors`), `object` (`space_id`, `technical_name`, `kind`: `analytic-model` | `view` | `unknown`), `source` (`technical_name`, `auto_detected`, or `null`), `summary` (`errors`, `warnings`, `info`, `measures_checked`, `dimensions_checked`, `skipped`), `totals` (per measure `target`, `source`, `diff`, `diff_pct`), `findings[]` (`severity`, `code`, `message`, `details`), `skipped[]` and `audited` (measures, dimensions, associations actually used).
+
+```json
+{ "space_id": "SPACE_A", "technical_name": "SALES_AM" }
+```
+
+```json
+{ "space_id": "SPACE_A", "technical_name": "SALES_VIEW", "source_name": "SALES_TABLE_VIEW", "dimensions": ["PRODUCT_ID", "REGION"], "filter": "CALYEAR eq '2025'", "tolerance": 0.5 }
 ```
 
 ---

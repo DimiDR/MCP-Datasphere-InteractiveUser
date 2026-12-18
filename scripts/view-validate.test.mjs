@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { parseConnectorPoints, uiModelContents, unwrapEnvelope, validateView, viewFindingLines } from "../dist/view-validate.js";
+import {
+  parseConnectorPoints, uiModelContents, unwrapEnvelope, validateView, viewFindingLines,
+  viewValidationMode, STRICT_BLOCKING_CODES, strictBlockingFindings, formatStrictBlockError,
+} from "../dist/view-validate.js";
 
 const codes = (r) => r.warnings.map((w) => w.code).sort();
 const example = (name) => JSON.parse(readFileSync(new URL(`../cli-knowledge/examples/${name}`, import.meta.url), "utf8"));
@@ -276,4 +279,63 @@ test("finding lines for CLI warnings carry code, path and fix", () => {
   const lines = viewFindingLines(validateView(unionView()));
   assert.equal(lines.length, 1);
   assert.match(lines[0], /^View validation warning \[VIEW_ASSOCIATION_KEY_NULL_CONSTANT\] \/definitions\/SALES_V_UNION.* Fix: /);
+});
+
+// ── DSP_VIEW_VALIDATION=warn|strict|off ───────────────────────────────────
+
+test("DSP_VIEW_VALIDATION parsing: warn (default), strict, off; unknown values mean warn", () => {
+  assert.equal(viewValidationMode({}), "warn");
+  assert.equal(viewValidationMode({ DSP_VIEW_VALIDATION: "" }), "warn");
+  assert.equal(viewValidationMode({ DSP_VIEW_VALIDATION: "warn" }), "warn");
+  assert.equal(viewValidationMode({ DSP_VIEW_VALIDATION: "strict" }), "strict");
+  assert.equal(viewValidationMode({ DSP_VIEW_VALIDATION: " STRICT " }), "strict");
+  assert.equal(viewValidationMode({ DSP_VIEW_VALIDATION: "off" }), "off");
+  assert.equal(viewValidationMode({ DSP_VIEW_VALIDATION: "block" }), "warn");
+});
+
+test("strict blocking codes are exactly the definite view/layout bugs", () => {
+  assert.deepEqual([...STRICT_BLOCKING_CODES].sort(), [
+    "VIEW_ASSOCIATION_KEY_NULL_CONSTANT",
+    "VIEW_DIMENSION_COMPOUND_KEY_SEQUENCE_INVALID",
+    "VIEW_DIMENSION_COMPOUND_KEY_SEQUENCE_MISSING",
+    "VIEW_DIMENSION_REPRESENTATIVE_KEY_INVALID",
+    "VIEW_DIMENSION_REPRESENTATIVE_KEY_MISSING",
+    "VIEW_UI_CONNECTOR_OFFSET",
+    "VIEW_UI_CONNECTOR_STUB",
+    "VIEW_UI_MODEL_UNREADABLE",
+  ]);
+  for (const code of ["VIEW_UI_ASSOCIATIONS_NOT_DRAWN", "VIEW_UI_REPRESENTATIVE_KEY_MISMATCH", "VIEW_UI_COMPOUND_KEY_SEQUENCE_MISMATCH", "VIEW_PAYLOAD", "VIEW_PAYLOAD_UNWRAPPED", "VIEW_CHECK_FAILED"]) {
+    assert.equal(STRICT_BLOCKING_CODES.has(code), false, code);
+  }
+});
+
+test("strictBlockingFindings: blocking codes from real validations; UI mismatches and info never block", () => {
+  const blockingCodes = (p) => strictBlockingFindings(validateView(p)).map((f) => f.code).sort();
+  assert.deepEqual(blockingCodes(unionView()), ["VIEW_ASSOCIATION_KEY_NULL_CONSTANT"]);
+  assert.deepEqual(blockingCodes(graphical({ projectionLineStart: 360 })), ["VIEW_UI_CONNECTOR_OFFSET"]);
+  assert.deepEqual(blockingCodes(graphical({ projectionLineEnd: 258 })), ["VIEW_UI_CONNECTOR_STUB"]);
+  assert.deepEqual(blockingCodes(dimension({ rep: false, seq: false })), ["VIEW_DIMENSION_COMPOUND_KEY_SEQUENCE_MISSING", "VIEW_DIMENSION_REPRESENTATIVE_KEY_MISSING"]);
+  const unreadable = graphical();
+  unreadable.editorSettings.SALES_V_ORDERS.uiModel = "{not json";
+  assert.deepEqual(blockingCodes(unreadable), ["VIEW_UI_MODEL_UNREADABLE"]);
+  // Non-blocking: uiModel Output node mismatches (warnings) and associations not drawn (info).
+  const mismatch = validateView(dimension({ ui: { compoundKeySequence: ["el2", "el1"] } }));
+  assert.equal(mismatch.warning_count, 2);
+  assert.deepEqual(strictBlockingFindings(mismatch), []);
+  const drawn = graphical();
+  drawn.definitions.SALES_V_ORDERS.elements._Product = { type: "cds.Association", target: "SALES_H_PRODUCT", on: [{ ref: ["OrderID"] }, "=", { ref: ["_Product", "OrderID"] }] };
+  assert.deepEqual(strictBlockingFindings(validateView(drawn)), []);
+  assert.deepEqual(strictBlockingFindings(validateView({ nothing: true })), [], "VIEW_PAYLOAD does not block");
+});
+
+test("formatStrictBlockError lists codes, paths, fixes and the DSP_VIEW_VALIDATION=warn override", () => {
+  const result = validateView(unionView());
+  const message = formatStrictBlockError(result);
+  assert.match(message, /^Safeguard: view validation failed \(DSP_VIEW_VALIDATION=strict\) for view 'SALES_V_UNION'; nothing was sent/);
+  assert.match(message, /Blocking codes: VIEW_ASSOCIATION_KEY_NULL_CONSTANT\./);
+  assert.match(message, /- \[VIEW_ASSOCIATION_KEY_NULL_CONSTANT\] \/definitions\/SALES_V_UNION\/query\/SET\/args\/1\/SELECT\/columns\/1: .* Fix: /);
+  assert.match(message, /validate_view/);
+  assert.match(message, /DSP_VIEW_VALIDATION=warn/);
+  const many = { ...result, warnings: Array.from({ length: 25 }, () => result.warnings[0]) };
+  assert.match(formatStrictBlockError(many, undefined, 20), /5 more blocking finding/);
 });

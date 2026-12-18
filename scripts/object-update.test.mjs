@@ -354,6 +354,92 @@ test("views create/update payloads get view check warnings before the CLI runs (
   } finally { delete process.env.DSP_VIEW_VALIDATION; }
 });
 
+const withViewValidation = async (mode, fn) => {
+  const previous = process.env.DSP_VIEW_VALIDATION;
+  process.env.DSP_VIEW_VALIDATION = mode;
+  try { return await fn(); } finally { if (previous === undefined) delete process.env.DSP_VIEW_VALIDATION; else process.env.DSP_VIEW_VALIDATION = previous; }
+};
+
+/** Dimension view whose uiModel Output node disagrees with the CSN: non-blocking warnings only. */
+const mismatchDimension = (name) => ({ definitions: { [name]: { kind: "entity",
+  "@ObjectModel.modelingPattern": { "#": "ANALYTICAL_DIMENSION" },
+  "@ObjectModel.representativeKey": { "=": "ProductID" },
+  "@DataWarehouse.compoundKeySequence": [{ "=": "Plant" }, { "=": "ProductID" }],
+  elements: { Plant: { type: "cds.String", length: 4, key: true }, ProductID: { type: "cds.String", length: 10, key: true } },
+} }, editorSettings: { [name]: { uiModel: JSON.stringify({ contents: {
+  out: { classDefinition: "sap.cdw.querybuilder.Output", name, representativeKey: "Plant", compoundKeySequence: ["ProductID", "Plant"] },
+} }) } } });
+
+test("DSP_VIEW_VALIDATION=strict blocks views create/update with blocking findings before the CLI is spawned", async () => {
+  const args = (p, action = "create") => ["objects", "views", action, "--space", "MY_SPACE", ...(action === "update" ? ["--technical-name", "V_A"] : []), "--input", JSON.stringify(p)];
+  await withViewValidation("strict", async () => {
+    for (const action of ["create", "update"]) {
+      assert.throws(() => objectPayloadPreChecks(args(nullFkView("V_A"), action), process.cwd(), undefined),
+        (e) => /DSP_VIEW_VALIDATION=strict/.test(e.message) && /VIEW_ASSOCIATION_KEY_NULL_CONSTANT/.test(e.message) && /DSP_VIEW_VALIDATION=warn/.test(e.message) && /nothing was sent/.test(e.message));
+    }
+    // Clean views and non-blocking warnings pass in strict mode (warnings are still attached).
+    assert.deepEqual(objectPayloadPreChecks(args(view("V_A")), process.cwd(), undefined).warnings, []);
+    const nonBlocking = objectPayloadPreChecks(args(mismatchDimension("V_A")), process.cwd(), undefined);
+    assert.ok(nonBlocking.warnings.some((w) => /VIEW_UI_REPRESENTATIVE_KEY_MISMATCH/.test(w)));
+    assert.ok(nonBlocking.warnings.some((w) => /DSP_VIEW_VALIDATION=strict/.test(w)));
+    // End to end through the runner: rejected before the fake CLI runs (no calls.log entry).
+    setState({ "views create": { stdout: "Saved" } });
+    await assert.rejects(() => datasphereCliRun({ args: args(nullFkView("V_A")) }), /DSP_VIEW_VALIDATION=strict/);
+    await assert.rejects(() => datasphereCliRun({ args: args(nullFkView("V_A"), "update") }), /VIEW_ASSOCIATION_KEY_NULL_CONSTANT/);
+    assert.deepEqual(calls(), []);
+    const ok = await datasphereCliRun({ args: args(mismatchDimension("V_A")) });
+    assert.equal(ok.ok, true);
+    assert.deepEqual(actions(), ["views create"]);
+  });
+  // warn: the same payload is sent with warnings.
+  setState({ "views create": { stdout: "Saved" } });
+  await withViewValidation("warn", async () => {
+    const r = await datasphereCliRun({ args: args(nullFkView("V_A")) });
+    assert.equal(r.ok, true);
+    assert.ok(r.warnings.some((w) => /VIEW_ASSOCIATION_KEY_NULL_CONSTANT/.test(w)));
+    assert.deepEqual(actions(), ["views create"]);
+  });
+  // off: no checks at all.
+  await withViewValidation("off", async () => {
+    assert.deepEqual(objectPayloadPreChecks(args(nullFkView("V_A")), process.cwd(), undefined).warnings, []);
+  });
+});
+
+test("update_object in strict mode blocks before the write handler; warn mode still saves", async () => {
+  setState({ "views read V_A": { stdout: nullFkView("V_A") }, "views update V_A": { stdout: "Saved" } });
+  const blocked = await withViewValidation("strict", () => ops.updateObject({ ...base, payload: JSON.stringify(nullFkView("V_A")) }));
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.changed, false);
+  assert.equal(blocked.blocked_by_validation, true);
+  assert.deepEqual(blocked.blocking_codes, ["VIEW_ASSOCIATION_KEY_NULL_CONSTANT"]);
+  assert.match(blocked.message, /DSP_VIEW_VALIDATION=strict.*nothing was sent/);
+  assert.match(blocked.message, /DSP_VIEW_VALIDATION=warn/);
+  assert.equal(blocked.view_validation.warning_count, 1);
+  assert.ok(!actions().includes("views update V_A"), "no CLI update call");
+  // validate: false does not bypass the operator's strict setting.
+  setState({ "views read V_A": { stdout: nullFkView("V_A") }, "views update V_A": { stdout: "Saved" } });
+  const bypass = await withViewValidation("strict", () => ops.updateObject({ ...base, payload: JSON.stringify(nullFkView("V_A")), validate: false }));
+  assert.equal(bypass.blocked_by_validation, true);
+  assert.ok(!actions().includes("views update V_A"));
+  // Non-blocking warnings pass in strict mode.
+  setState({ "views read V_A": { stdout: mismatchDimension("V_A") }, "views update V_A": { stdout: "Saved" } });
+  const mismatch = await withViewValidation("strict", () => ops.updateObject({ ...base, payload: JSON.stringify(mismatchDimension("V_A")) }));
+  assert.equal(mismatch.ok, true);
+  assert.ok(actions().includes("views update V_A"));
+  assert.ok(mismatch.warnings.some((w) => /VIEW_UI_REPRESENTATIVE_KEY_MISMATCH/.test(w)));
+  // warn: saved with warnings.
+  setState({ "views read V_A": { stdout: nullFkView("V_A") }, "views update V_A": { stdout: "Saved" } });
+  const warned = await withViewValidation("warn", () => ops.updateObject({ ...base, payload: JSON.stringify(nullFkView("V_A")) }));
+  assert.equal(warned.ok, true);
+  assert.ok(actions().includes("views update V_A"));
+  assert.ok(warned.warnings.some((w) => /VIEW_ASSOCIATION_KEY_NULL_CONSTANT/.test(w)));
+  // off: skipped, saved without view warnings.
+  setState({ "views read V_A": { stdout: nullFkView("V_A") }, "views update V_A": { stdout: "Saved" } });
+  const off = await withViewValidation("off", () => ops.updateObject({ ...base, payload: JSON.stringify(nullFkView("V_A")) }));
+  assert.equal(off.ok, true);
+  assert.equal(off.view_validation, undefined);
+});
+
 test("update_object runs the view checks as warnings and still saves; validate_view reads a saved view", async () => {
   setState({ "views read V_A": { stdout: nullFkView("V_A") }, "views update V_A": { stdout: "Saved" } });
   const r = await ops.updateObject({ ...base, payload: JSON.stringify(nullFkView("V_A")) });

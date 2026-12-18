@@ -38,6 +38,8 @@ import { readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { objectDeployStatus, readObject, readObjectExport, updateObject, validateAnalyticModelRemote, validateViewRemote } from "./object-ops.js";
 import { buildTablePreviewView, validateCsvForTable } from "./object-tools.js";
+import { auditModelData, AUDIT_DEFAULTS, AUDIT_LIMITS } from "./model-audit.js";
+import { createODataAuditAdapter } from "./model-audit-adapter.js";
 import { prepareObjectCopy, transformObjectTypes } from "./object-transform.js";
 import {
   cancelTaskChain,
@@ -110,6 +112,18 @@ export const SERVER_NAME = "sap-datasphere-interactive-mcp";
 export const SERVER_VERSION = "2.3.1";
 
 /**
+ * Workflow guidance sent to every MCP client in the initialize result (`instructions`), so AI clients follow the
+ * validate -> deploy -> audit loop without being told each time.
+ */
+export const SERVER_INSTRUCTIONS = [
+  "SAP Datasphere Interactive Usage MCP. Quality workflow for modelling changes:",
+  "1. After creating or updating a view (datasphere_cli_run objects views create/update, update_object), run validate_view; after creating or updating an Analytic Model, run validate_analytic_model (with space_id so the sources are read). Fix every reported error/warning before you finish.",
+  "2. After deploying an Analytic Model or consumption view, run audit_model_data (read-only). It reconciles measure totals with the source view and checks dimension fan-out (double counting), empty-string vs NULL splits, association key gaps/orphans and repeated pre-aggregated helper measures. Fix errors and explain or fix warnings before you report success.",
+  "3. Operators can set DSP_VIEW_VALIDATION=strict to block definite view/layout bugs (connector geometry, compound/representative keys, NULL association keys) before anything is written; DSP_VIEW_VALIDATION=warn reports them without blocking.",
+  "Writes only when the user explicitly asks; read field names with get_analytical_fields / get_relational_metadata before querying.",
+].join("\n");
+
+/**
  * Route every `server.tool(name, description, shape, handler)` registration through the options.
  * All tools use exactly this four-argument form; anything else fails at startup.
  */
@@ -130,7 +144,7 @@ function instrument(server: McpServer, options: ServerOptions): void {
 
 /** A fresh MCP server with all tools. stdio uses one per process; HTTP one per request (stateless). */
 export function createMcpServer(options: ServerOptions = {}): McpServer {
-  const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
+  const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions: SERVER_INSTRUCTIONS });
   instrument(server, options);
   registerTools(server);
   return server;
@@ -1090,7 +1104,8 @@ function registerTools(server: McpServer): void {
     "update_object",
     "Change an EXISTING repository object (views, local tables, analytic models, replication flows, task chains, ...) non-interactively via the official CLI `objects <type> update --technical-name <name>` (PUT .../{technicalName}). " +
     "WRITE: DSP_ALLOW_WRITE=true, the Space in DSP_ALLOWED_WRITE_SPACES, matching DSP_ALLOW_WRITE_OBJECT_PREFIXES and not in DSP_PROTECTED_OBJECT_PREFIXES. Requires confirm_overwrite: true (overwrites the saved definition and, unless no_deploy, redeploys it). Never deletes. " +
-    "Checks that the payload defines exactly technical_name, that the object exists (upsert: true creates it instead), validates analytic models before sending (blocked on Data Builder errors unless allow_validation_errors), warns on replication targets flagged isNew and verifies they exist afterwards, optionally sets folder (_meta.dependencies.folderAssignment) and reports before/after modification/deployment dates. Only call when the user explicitly asks to change the object.",
+    "Checks that the payload defines exactly technical_name, that the object exists (upsert: true creates it instead), validates analytic models before sending (blocked on Data Builder errors unless allow_validation_errors), warns on replication targets flagged isNew and verifies they exist afterwards, optionally sets folder (_meta.dependencies.folderAssignment) and reports before/after modification/deployment dates. Views are checked with the validate_view rules (DSP_VIEW_VALIDATION=warn: warnings; strict: definite bugs block before the write; off: skipped). Only call when the user explicitly asks to change the object. " +
+    "WORKFLOW: before/after the update run validate_view or validate_analytic_model and fix findings; after deployment run audit_model_data to verify the data.",
     {
       object_type: z.enum(writableObjectTypes).describe("CLI object type, e.g. views, local-tables, analytic-models, replication-flows."),
       space_id: z.string().min(1),
@@ -1099,7 +1114,7 @@ function registerTools(server: McpServer): void {
       confirm_overwrite: z.boolean().describe("Must be true: confirms the user asked to overwrite this object."),
       upsert: z.boolean().optional().describe("Create the object if it does not exist (default false = error)."),
       no_deploy: z.boolean().optional().describe("Save without deployment (--no-deploy)."),
-      validate: z.boolean().optional().describe("Analytic models: run validate_analytic_model checks before sending (default true, blocks on errors). Views: run validate_view checks (default true, warnings only, never blocks)."),
+      validate: z.boolean().optional().describe("Analytic models: run validate_analytic_model checks before sending (default true, blocks on errors). Views: run validate_view checks (default true; warnings, block only with DSP_VIEW_VALIDATION=strict, which validate: false cannot bypass)."),
       allow_validation_errors: z.boolean().optional().describe("Send even if the analytic model validation reports errors (default false)."),
       folder: z.string().regex(/^Folder_[A-Z]{8}$/).optional().describe("Set _meta.dependencies.folderAssignment; the read-back shows whether SAP kept it."),
     },
@@ -1139,7 +1154,8 @@ function registerTools(server: McpServer): void {
   server.tool(
     "validate_analytic_model",
     "Design-time validation of an Analytic Model BEFORE create/update (the CLI has no validate command and deploys models the Data Builder rejects). Checks: AM type markers; every dimension has a mapping attribute (usedForDimensionSourceKey, 'no mapping attribute found for dimension'), FK text/annotations; dimension views with compound keys have @ObjectModel.representativeKey and every key is mapped in the association with an exposed mapping attribute (e.g. ControllingArea, ChartOfAccounts); association column types; generated time dimensions (SAP.TIME.VIEW_DIMENSION_DAY needs a cds.Date column; CALWEEK/CALMONTH are DAY attributes); measures exist and are measures in the fact view, no duplicate measure columns; dimension attributes, hierarchy levels and variables reference existing columns; lists auxiliary measures. " +
-    "Pass payload (JSON export) and/or space_id + technical_name (reads the deployed model). With space_id the fact/dimension sources are read read-only (views, then local/remote tables) for the source checks. Read-only; nothing is changed. Returns errors/warnings with path and fix.",
+    "Pass payload (JSON export) and/or space_id + technical_name (reads the deployed model). With space_id the fact/dimension sources are read read-only (views, then local/remote tables) for the source checks. Read-only; nothing is changed. Returns errors/warnings with path and fix. " +
+    "WORKFLOW: run after every Analytic Model create/update and fix all errors/warnings before finishing; after deployment run audit_model_data to check totals and dimensions against the data.",
     {
       payload: z.string().optional().describe("Analytic model JSON (definitions + businessLayerDefinitions). Omit to read technical_name from space_id."),
       space_id: z.string().min(1).optional().describe("Space of the model; also used to read the sources unless source_space_id is given."),
@@ -1158,8 +1174,9 @@ function registerTools(server: McpServer): void {
 
   server.tool(
     "validate_view",
-    "Design-time check of a view (SQL or Graphical) BEFORE create/update, or of a saved view. Warnings only, never blocks a write. Checks: Graphical View uiModel connector lines (AssociationSymbol) that start away from the source node's right edge or are stubs (EntitySymbol ~160 px, OutputSymbol ~140 px, Join/Union/Projection/Filter/Calculated/Aggregation symbols ~48 px; typical when a generator always adds x + 160); dimension views with a compound key need @ObjectModel.representativeKey and @DataWarehouse.compoundKeySequence, consistent with representativeKey/compoundKeySequence on the uiModel Output node; association foreign key columns set to the constant NULL in a union branch or projection (the association never matches there). Info: associations of Graphical Views are not drawn as boxes on the canvas (badge at the Output node) - not an error. " +
-    "Pass payload (JSON export incl. editorSettings) or space_id + technical_name (reads the saved view read-only). The same checks run automatically on objects views create/update (DSP_VIEW_VALIDATION=warn|off) and in update_object. Returns warnings/info with path and fix.",
+    "Design-time check of a view (SQL or Graphical) BEFORE create/update, or of a saved view. Read-only. Checks: Graphical View uiModel connector lines (AssociationSymbol) that start away from the source node's right edge or are stubs (EntitySymbol ~160 px, OutputSymbol ~140 px, Join/Union/Projection/Filter/Calculated/Aggregation symbols ~48 px; typical when a generator always adds x + 160); dimension views with a compound key need @ObjectModel.representativeKey and @DataWarehouse.compoundKeySequence, consistent with representativeKey/compoundKeySequence on the uiModel Output node; association foreign key columns set to the constant NULL in a union branch or projection (the association never matches there). Info: associations of Graphical Views are not drawn as boxes on the canvas (badge at the Output node) - not an error. " +
+    "Pass payload (JSON export incl. editorSettings) or space_id + technical_name (reads the saved view read-only). The same checks run automatically on objects views create/update and in update_object (DSP_VIEW_VALIDATION=warn: warnings only; strict: connector offset/stub, unreadable uiModel, missing/invalid representative key or compound key sequence and NULL association keys block the write before anything is sent; off: skipped). Returns warnings/info with path and fix. " +
+    "WORKFLOW: run after every view create/update and fix all warnings before finishing; after deployment run audit_model_data on the consumption view or the Analytic Model built on it.",
     {
       payload: z.string().optional().describe("View JSON (definitions + optional editorSettings). Omit to read technical_name from space_id."),
       space_id: z.string().min(1).optional(),
@@ -1168,6 +1185,36 @@ function registerTools(server: McpServer): void {
     async ({ payload, space_id, technical_name }) => {
       try {
         return text(await validateViewRemote({ payload, spaceId: space_id, technicalName: technical_name }));
+      } catch (e) {
+        return err(e);
+      }
+    },
+  );
+
+  server.tool(
+    "audit_model_data",
+    "Read-only DATA audit of a deployed Analytic Model or consumption view (complements the design-time checks of validate_view / validate_analytic_model). Checks: " +
+    "(a) AUDIT_SOURCE_TOTAL_MISMATCH - measure totals vs the source/fact view (diff and %); (b) AUDIT_DIMENSION_FANOUT - sum over the members of each dimension vs the overall total (double counting via joins/associations, or lost rows); " +
+    "(c) AUDIT_EMPTY_VS_NULL_SPLIT - a dimension with both '' and NULL members (two blank rows); (d) AUDIT_ASSOCIATION_NULL_KEYS / AUDIT_ASSOCIATION_ORPHAN_KEYS - association foreign keys that are NULL/'' or missing in the dimension master data; " +
+    "(e) AUDIT_REPEATED_MEASURE_WARNING - the same non-zero value repeated on many rows (pre-aggregated helper measure inflating sums). " +
+    "source_name, measures and dimensions are auto-detected from the definition (fact source, base measures, association/key columns) when omitted. Uses the analytical (Analytic Models) and relational (views) consumption APIs with your authorizations; checks that cannot run (HTTP 400/403/404, not exposed for consumption, no metadata) are listed in skipped[] instead of failing. " +
+    "Returns status ok|warnings|errors, totals, findings[] and skipped[]. WORKFLOW: run after deploying an Analytic Model or consumption view and fix errors before reporting success.",
+    {
+      space_id: z.string().min(1).describe("Space of the audited object."),
+      technical_name: z.string().min(1).describe("Analytic Model or consumption view (exposed for consumption)."),
+      source_name: z.string().min(1).optional().describe("Source view to reconcile totals with (relational consumption). Default: fact source of the Analytic Model / FROM source of the view."),
+      measures: z.array(z.string().min(1)).max(AUDIT_LIMITS.maxMeasures).optional().describe("Measures to audit. Default: base (fact source) measures of the model / summable measures of the view."),
+      dimensions: z.array(z.string().min(1)).max(AUDIT_LIMITS.maxDimensions).optional().describe("Dimensions to audit. Default: association foreign key and key columns first, capped by max_dimensions."),
+      filter: z.string().min(1).max(2000).optional().describe("OData $filter applied to every query (target, source, counts), e.g. \"CALYEAR eq '2025'\"."),
+      max_dimensions: z.number().int().min(1).max(AUDIT_LIMITS.maxDimensions).optional().describe(`Default ${AUDIT_DEFAULTS.maxDimensions}.`),
+      tolerance: z.number().min(0).max(1e12).optional().describe(`Absolute tolerance for total comparisons (default ${AUDIT_DEFAULTS.tolerance}).`),
+    },
+    async ({ space_id, technical_name, source_name, measures, dimensions, filter, max_dimensions, tolerance }) => {
+      try {
+        return text(await auditModelData(createODataAuditAdapter(), {
+          spaceId: space_id, technicalName: technical_name, sourceName: source_name, measures, dimensions, filter,
+          maxDimensions: max_dimensions, tolerance,
+        }));
       } catch (e) {
         return err(e);
       }
@@ -1296,7 +1343,7 @@ function registerTools(server: McpServer): void {
     "datasphere_cli_run",
     "For technical table inventories use list_table_names FIRST. Valid CLI table types are local-tables and remote-tables, NOT tables. Object list returns only one page (default --top 25); use explicit --top/--skip and list_page.raw_count to detect the end. " +
     "Replication flows: objects replication-flows create/update uses root replicationflows and kind sap.dis.replicationflow; every delta replication task needs an explicit deltaCheckInterval (seconds) >= DSP_MIN_DELTA_INTERVAL_SECONDS (default 3600) or the command is rejected - NEVER use 0 (continuous extraction). harvest a matching working read export rather than inventing connector metadata. Write prefixes also apply to nested target table names. Structure/workflow: cli-knowledge/csn-structure/F-replication-flow-definition-format.md. " +
-    "update of an EXISTING object needs --technical-name <name> (same name as in the payload; prefer the update_object tool); create is not an upsert. Analytic model create/update payloads are validated locally (DSP_AM_VALIDATION=warn|block|off, findings in warnings[]); replication flow targets flagged isNew are checked after the save (post_checks). Run ONE approved official datasphere CLI command via argv. Approved commands (everything else is rejected): objects <type> list/read/create/update/delete (types incl. local-tables, remote-tables, logical-tables, views, analytic-models, packages, flows, task-chains, folders ...); objects <type> move-to-folder (--technical-name, optional --folder; folders: prefer list_folders/create_folder/move_objects_to_folder); spaces list/read; spaces connections list/get/validate (read) and create/edit (write + connections scope, payload only via --file-path; deleting connections is not approved; prefer the cli_*_connection tools). Explicit --space required except spaces list. Delete accepts --force and --delete-anyway (also deletes when other objects depend on it) and needs DSP_ALLOW_DELETE=true. Use long options (or -y for space). DSP_ALLOW_READ/WRITE/DELETE, DSP_ALLOWED_WRITE_SPACES (comma-separated) and optional DSP_ALLOW_WRITE_OBJECT_PREFIXES (e.g. ABZ*,HRA) are enforced before execution. Name restrictions apply to create/update payload definitions and delete technical names; all submitted objects must match. Independent DSP_ALLOW_READ_OBJECT_PREFIXES restrict object reads, lists and consumption queries; write prefixes do not grant read access. With read prefixes, spaces read and custom CLI list select are blocked. ONE OF ONLY TWO CLI tools — pass args as a string array after `datasphere`, e.g. [\"spaces\",\"list\"] or [\"objects\",\"views\",\"create\",\"--space\",\"X\",\"--file-path\",\"view.json\"]. Uses this MCP's Interactive token (temp secrets file); do not pass secrets/login. For rows use query_analytical_model / query_relational_entity. CSN shapes: cli-knowledge/csn-structure/; examples: cli-knowledge/examples/; commands/pitfalls: cli-knowledge/logic/. Graphical views need editorSettings.uiModel or the Data Builder canvas stays empty (tool returns warnings[]). Extended commands of discovery 2026.24 (users, global-roles, scoped-roles, dbusers, spaces create/save/delete/users, spaces connections delete, marketplace, catalog data-products, configuration, tasks chains/replication-flows/logs/consent, job-status, workload, objects packages export) are locked unless DSP_ALLOW_EXTENDED_CLI=true; then reads need DSP_ALLOW_READ, writes DSP_ALLOW_WRITE, deletes DSP_ALLOW_DELETE, and over HTTP the admin role. login/logout/config/help are always blocked.",
+    "update of an EXISTING object needs --technical-name <name> (same name as in the payload; prefer the update_object tool); create is not an upsert. Analytic model create/update payloads are validated locally (DSP_AM_VALIDATION=warn|block|off, findings in warnings[]); view create/update payloads get the validate_view checks (DSP_VIEW_VALIDATION=warn|strict|off; strict blocks definite view/layout bugs before the CLI runs); WORKFLOW after view/Analytic Model writes: run validate_view / validate_analytic_model, fix findings, then audit_model_data after deployment; replication flow targets flagged isNew are checked after the save (post_checks). Run ONE approved official datasphere CLI command via argv. Approved commands (everything else is rejected): objects <type> list/read/create/update/delete (types incl. local-tables, remote-tables, logical-tables, views, analytic-models, packages, flows, task-chains, folders ...); objects <type> move-to-folder (--technical-name, optional --folder; folders: prefer list_folders/create_folder/move_objects_to_folder); spaces list/read; spaces connections list/get/validate (read) and create/edit (write + connections scope, payload only via --file-path; deleting connections is not approved; prefer the cli_*_connection tools). Explicit --space required except spaces list. Delete accepts --force and --delete-anyway (also deletes when other objects depend on it) and needs DSP_ALLOW_DELETE=true. Use long options (or -y for space). DSP_ALLOW_READ/WRITE/DELETE, DSP_ALLOWED_WRITE_SPACES (comma-separated) and optional DSP_ALLOW_WRITE_OBJECT_PREFIXES (e.g. ABZ*,HRA) are enforced before execution. Name restrictions apply to create/update payload definitions and delete technical names; all submitted objects must match. Independent DSP_ALLOW_READ_OBJECT_PREFIXES restrict object reads, lists and consumption queries; write prefixes do not grant read access. With read prefixes, spaces read and custom CLI list select are blocked. ONE OF ONLY TWO CLI tools — pass args as a string array after `datasphere`, e.g. [\"spaces\",\"list\"] or [\"objects\",\"views\",\"create\",\"--space\",\"X\",\"--file-path\",\"view.json\"]. Uses this MCP's Interactive token (temp secrets file); do not pass secrets/login. For rows use query_analytical_model / query_relational_entity. CSN shapes: cli-knowledge/csn-structure/; examples: cli-knowledge/examples/; commands/pitfalls: cli-knowledge/logic/. Graphical views need editorSettings.uiModel or the Data Builder canvas stays empty (tool returns warnings[]). Extended commands of discovery 2026.24 (users, global-roles, scoped-roles, dbusers, spaces create/save/delete/users, spaces connections delete, marketplace, catalog data-products, configuration, tasks chains/replication-flows/logs/consent, job-status, workload, objects packages export) are locked unless DSP_ALLOW_EXTENDED_CLI=true; then reads need DSP_ALLOW_READ, writes DSP_ALLOW_WRITE, deletes DSP_ALLOW_DELETE, and over HTTP the admin role. login/logout/config/help are always blocked.",
     {
       args: z
         .array(z.string())

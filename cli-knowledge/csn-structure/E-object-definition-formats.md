@@ -257,7 +257,11 @@ entirely (empty canvas, no errors; logic still runs from `query`).
 ### E.2.3b Dimension keys, associations and uiModel layout (checked by the MCP)
 
 The MCP checks these rules locally (`validate_view`, automatically on `objects views create/update` and in
-`update_object`). All findings are **warnings**; nothing is blocked.
+`update_object`). By default (`DSP_VIEW_VALIDATION=warn`) all findings are **warnings** and nothing is blocked. With
+`DSP_VIEW_VALIDATION=strict` the definite bugs (connector offset/stub, unreadable uiModel, missing/invalid
+representative key or compound key sequence, NULL association keys) block the write before anything is sent; uiModel
+Output node mismatches and the association badge info never block. After deployment, `audit_model_data` checks the
+resulting data (e.g. `''` vs NULL members and orphan foreign keys).
 
 **Compound key dimensions.** A dimension (`@ObjectModel.modelingPattern` `ANALYTICAL_DIMENSION`,
 `@Analytics.dataCategory` `DIMENSION` or semantic usage Dimension) with two or more key columns needs both

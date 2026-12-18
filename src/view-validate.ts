@@ -9,7 +9,9 @@
  * - dimension views with a compound key: @ObjectModel.representativeKey and @DataWarehouse.compoundKeySequence in
  *   the CSN and on the Output node of the uiModel;
  * - association foreign key columns that a union branch / projection sets to a NULL constant.
- * All findings are warnings or info: they never block a write. Malformed input never throws.
+ * Findings are warnings or info. With DSP_VIEW_VALIDATION=strict the definite bugs in STRICT_BLOCKING_CODES block
+ * the write before anything is sent (shared by datasphere_cli_run and update_object); all other findings never block.
+ * Malformed input never throws.
  */
 
 import { parseOnCondition, type Finding, type Severity } from "./am-validate.js";
@@ -212,7 +214,7 @@ export function validateView(payload: unknown, options: { name?: string } = {}):
       errors,
       warnings,
       info: findings.filter((f) => f.severity === "info"),
-      note: "Local check of the view rules documented in cli-knowledge E.2.3/E.2.3a/E.2.3b (uiModel connector geometry, compound/representative keys of dimensions, NULL constants in association key columns). Findings are warnings: they never block a write. It is not SAP's validator.",
+      note: "Local check of the view rules documented in cli-knowledge E.2.3/E.2.3a/E.2.3b (uiModel connector geometry, compound/representative keys of dimensions, NULL constants in association key columns). Findings are warnings: they block a write only with DSP_VIEW_VALIDATION=strict (codes in STRICT_BLOCKING_CODES). It is not SAP's validator.",
     };
   };
   try {
@@ -380,4 +382,53 @@ function checkNullAssociationKeys(view: string, def: Map, base: string, add: Add
 /** Format findings as warning lines for CLI results (errors and warnings only). */
 export function viewFindingLines(result: ViewValidation, limit = 20): string[] {
   return [...result.errors, ...result.warnings].slice(0, limit).map((f) => `View validation ${f.severity} [${f.code}] ${f.path}: ${f.message}${f.fix ? ` Fix: ${f.fix}` : ""}`);
+}
+
+// ── DSP_VIEW_VALIDATION=warn|strict|off ───────────────────────────────────
+
+export type ViewValidationMode = "warn" | "strict" | "off";
+
+/**
+ * DSP_VIEW_VALIDATION: warn (default) | strict | off. warn attaches findings as warnings; strict additionally blocks
+ * create/update before anything is sent when a STRICT_BLOCKING_CODES finding is present; off skips the checks.
+ * Unknown values mean warn (never block by accident).
+ */
+export function viewValidationMode(env: NodeJS.ProcessEnv = process.env): ViewValidationMode {
+  const raw = env.DSP_VIEW_VALIDATION?.trim().toLowerCase();
+  return raw === "off" ? "off" : raw === "strict" ? "strict" : "warn";
+}
+
+/**
+ * Finding codes that are definite view/layout bugs and block a write in strict mode. Everything else
+ * (e.g. VIEW_UI_ASSOCIATIONS_NOT_DRAWN, VIEW_UI_REPRESENTATIVE_KEY_MISMATCH, VIEW_UI_COMPOUND_KEY_SEQUENCE_MISMATCH,
+ * VIEW_PAYLOAD) stays a non-blocking warning/info even in strict mode.
+ */
+export const STRICT_BLOCKING_CODES: ReadonlySet<string> = new Set([
+  "VIEW_UI_CONNECTOR_OFFSET",
+  "VIEW_UI_CONNECTOR_STUB",
+  "VIEW_UI_MODEL_UNREADABLE",
+  "VIEW_DIMENSION_REPRESENTATIVE_KEY_MISSING",
+  "VIEW_DIMENSION_REPRESENTATIVE_KEY_INVALID",
+  "VIEW_DIMENSION_COMPOUND_KEY_SEQUENCE_MISSING",
+  "VIEW_DIMENSION_COMPOUND_KEY_SEQUENCE_INVALID",
+  "VIEW_ASSOCIATION_KEY_NULL_CONSTANT",
+]);
+
+/** Errors and warnings of a validation whose code blocks in strict mode. */
+export function strictBlockingFindings(result: ViewValidation): Finding[] {
+  return [...result.errors, ...result.warnings].filter((f) => STRICT_BLOCKING_CODES.has(f.code));
+}
+
+/** Error message for a write blocked by DSP_VIEW_VALIDATION=strict: codes, paths, fixes and the override. */
+export function formatStrictBlockError(result: ViewValidation, blocking: Finding[] = strictBlockingFindings(result), limit = 20): string {
+  const codes = [...new Set(blocking.map((f) => f.code))];
+  const lines = blocking.slice(0, limit).map((f) => `- [${f.code}] ${f.path}: ${f.message}${f.fix ? ` Fix: ${f.fix}` : ""}`);
+  const more = blocking.length > limit ? [`- ... ${blocking.length - limit} more blocking finding(s).`] : [];
+  return [
+    `Safeguard: view validation failed (DSP_VIEW_VALIDATION=strict) for ${result.view ? `view '${result.view}'` : "the view payload"}; nothing was sent to SAP Datasphere.`,
+    `Blocking codes: ${codes.join(", ")}.`,
+    ...lines,
+    ...more,
+    "Fix the payload (see Fix above; run validate_view for the full report) and retry. An operator can set DSP_VIEW_VALIDATION=warn to send it with warnings only.",
+  ].join("\n");
 }

@@ -23,7 +23,7 @@ npm run test:http      # HTTP transport and per-user identity only
 npm run test:tenants   # tenant registry and request context only
 ```
 
-The suite contains 177 tests in `scripts/*.test.mjs`. They run **offline**: the CLI is replaced by a fake process, and HTTP is mocked or served locally. They make no tenant changes. Coverage includes:
+The suite contains 228 tests in `scripts/*.test.mjs`. They run **offline**: the CLI is replaced by a fake process, and HTTP is mocked or served locally. They make no tenant changes. Coverage includes:
 
 | Test file | Area |
 |---|---|
@@ -33,6 +33,7 @@ The suite contains 177 tests in `scripts/*.test.mjs`. They run **offline**: the 
 | `monitoring.test.mjs`, `consent-rf.test.mjs`, `replication-guard.test.mjs` | Monitoring tools, consent, replication flow guard, HTTP retry/timeout |
 | `folders.test.mjs`, `connections.test.mjs`, `object-transform.test.mjs` | Folders, CLI connections, `prepare_object_copy` |
 | `object-update.test.mjs`, `am-validate.test.mjs`, `object-tools.test.mjs` | `update_object`, analytic model validation, CSV check, preview view, `read_object` |
+| `view-validate.test.mjs`, `model-audit.test.mjs` | `validate_view` (`warn`/`strict`/`off`), `audit_model_data`, MCP `SERVER_INSTRUCTIONS` |
 | `oauth.test.mjs`, `context.test.mjs`, `tenants.test.mjs`, `http.test.mjs`, `peruser.test.mjs` | Tokens, request context, tenants, HTTP auth/routes, per-user vault and isolation |
 
 `npx tsx scripts/smoke-cli.ts` is a manual, **read-only** check against a real tenant (requires a valid login).

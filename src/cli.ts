@@ -24,7 +24,7 @@ import { cacheKey, cliCache, clearCache, clearTenantCache } from "./cache.js";
 import { Semaphore } from "./http.js";
 import { checkedConnectionPayload, checkedObjectPayload, rawPayload, snapshotArgs } from "./object-safeguard.js";
 import { validateAnalyticModel } from "./am-validate.js";
-import { validateView, viewFindingLines } from "./view-validate.js";
+import { formatStrictBlockError, strictBlockingFindings, validateView, viewFindingLines, viewValidationMode } from "./view-validate.js";
 import { replicationIsNewWarning, replicationTargets } from "./object-tools.js";
 import { checkedCliReadOutput } from "./read-safeguard.js";
 import {
@@ -211,15 +211,13 @@ export function amValidationMode(env: NodeJS.ProcessEnv = process.env): "warn" |
   throw new Error("DSP_AM_VALIDATION must be warn, block or off.");
 }
 
-/** DSP_VIEW_VALIDATION: warn (default) | off - local view checks (uiModel geometry, compound keys, NULL FK constants). Never blocks; unknown values mean warn. */
-export function viewValidationMode(env: NodeJS.ProcessEnv = process.env): "warn" | "off" {
-  return env.DSP_VIEW_VALIDATION?.trim().toLowerCase() === "off" ? "off" : "warn";
-}
+/** DSP_VIEW_VALIDATION: warn (default) | strict | off - see view-validate.ts (re-exported for compatibility). */
+export { viewValidationMode };
 
 /**
  * Payload checks that do not change the command: Analytic Model design-time validation (E.3.x rules), view checks
- * (E.2.3/E.2.3a/E.2.3b, warnings only) and replication flow targets flagged isNew. Returns warnings; throws only for
- * DSP_AM_VALIDATION=block.
+ * (E.2.3/E.2.3a/E.2.3b) and replication flow targets flagged isNew. Returns warnings; throws (before anything is sent)
+ * only for DSP_AM_VALIDATION=block and for blocking view findings with DSP_VIEW_VALIDATION=strict.
  */
 export function objectPayloadPreChecks(args: string[], cwd: string, checked: string | undefined): { warnings: string[]; parsed?: unknown } {
   if (args[0] !== "objects" || !["create", "update"].includes(args[2])) return { warnings: [] };
@@ -228,10 +226,16 @@ export function objectPayloadPreChecks(args: string[], cwd: string, checked: str
   try { parsed = JSON.parse((checked ?? rawPayload(args, cwd)).replace(/^\uFEFF/, "")); } catch { return { warnings: [] }; }
   const warnings: string[] = [];
   if (args[1] === "views") {
-    if (viewValidationMode() === "off") return { warnings, parsed };
+    const mode = viewValidationMode();
+    if (mode === "off") return { warnings, parsed };
     const index = args.indexOf("--technical-name");
-    const lines = viewFindingLines(validateView(parsed, { name: index >= 0 ? args[index + 1] : undefined }));
-    if (lines.length) warnings.push(...lines, "View checks are warnings only; the view was still sent. Run validate_view for the full report (incl. info findings).");
+    const validation = validateView(parsed, { name: index >= 0 ? args[index + 1] : undefined });
+    if (mode === "strict") {
+      const blocking = strictBlockingFindings(validation);
+      if (blocking.length) throw new Error(formatStrictBlockError(validation, blocking));
+    }
+    const lines = viewFindingLines(validation);
+    if (lines.length) warnings.push(...lines, `View checks did not block (DSP_VIEW_VALIDATION=${mode}); the view was still sent. Run validate_view for the full report (incl. info findings).`);
     return { warnings, parsed };
   }
   if (args[1] === "replication-flows") {

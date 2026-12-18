@@ -7,7 +7,7 @@ Documentation for **SAP Datasphere Interactive User MCP**, version 2.3.1.
 | Document | What it covers |
 |---|---|
 | [getting-started.md](getting-started.md) | Installation, the OAuth client, local login (stdio), several tenants, HTTP server basics, client configuration (Claude Desktop, Claude Code, Cursor, VS Code) and **all environment variables** with defaults |
-| [tool-reference.md](tool-reference.md) | All 62 MCP tools by group, with scope, parameters (type, required, default) and examples. Includes the approved commands of `datasphere_cli_run` |
+| [tool-reference.md](tool-reference.md) | All 63 MCP tools by group, with scope, parameters (type, required, default) and examples. Includes the approved commands of `datasphere_cli_run` |
 
 ## Concepts and guides
 

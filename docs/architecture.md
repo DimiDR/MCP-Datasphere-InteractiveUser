@@ -54,7 +54,7 @@ Main modules in `src/`:
 | `catalog.ts`, `datasphere.ts`, `odata.ts` | Consumption catalog, analytical/relational OData, typed parameters, paging |
 | `monitoring.ts`, `connections.ts` | Tasks, replication flow, connections, certificates and SCIM REST APIs |
 | `cli.ts`, `cli-extended.ts`, `cli-cache.ts`, `policy.ts` | CLI discovery and spawn, approved command matrix, private CLI home, safeguards |
-| `object-ops.ts`, `object-tools.ts`, `object-safeguard.ts`, `am-validate.ts` | `update_object`, `read_object`, deploy status, CSV check, preview view, analytic model validation |
+| `object-ops.ts`, `object-tools.ts`, `object-safeguard.ts`, `am-validate.ts`, `view-validate.ts`, `model-audit.ts`, `model-audit-adapter.ts` | `update_object`, `read_object`, deploy status, CSV check, preview view, analytic model & view validation (`warn`/`strict`/`off`), `audit_model_data` |
 | `folders.ts`, `tables.ts`, `object-transform.ts`, `replication-guard.ts` | Folder tools, table inventory, `prepare_object_copy`, delta interval guard |
 | `cache.ts`, `audit.ts` | Partitioned TTL caches, structured audit events with redaction |
 

@@ -5,7 +5,7 @@ import {
 } from "./policy.js";
 import { assertUpdateTarget } from "./object-safeguard.js";
 import { analyticModelSourceNames, validateAnalyticModel, type AnalyticModelValidation, type SourceDefinitions } from "./am-validate.js";
-import { validateView, viewFindingLines, type ViewValidation } from "./view-validate.js";
+import { formatStrictBlockError, strictBlockingFindings, validateView, viewFindingLines, viewValidationMode, type ViewValidation } from "./view-validate.js";
 import { compactObjectExport, deploymentInfo, interpretRepositoryStatus, replicationIsNewWarning, replicationTargets, summarizeObjectExport } from "./object-tools.js";
 
 /**
@@ -272,8 +272,19 @@ export async function updateObject(options: {
     }
   }
   let viewValidation: ViewValidation | undefined;
-  if (options.objectType === "views" && options.validate !== false) {
+  // DSP_VIEW_VALIDATION: off skips the view checks, warn attaches them, strict blocks definite bugs before the write
+  // (operator setting: validate: false does not bypass strict).
+  const viewMode = options.objectType === "views" ? viewValidationMode() : "off";
+  if (viewMode !== "off" && (options.validate !== false || viewMode === "strict")) {
     viewValidation = validateView(payload, { name: options.technicalName });
+    const blocking = viewMode === "strict" ? strictBlockingFindings(viewValidation) : [];
+    if (blocking.length) {
+      return {
+        ok: false, changed: false, operation, blocked_by_validation: true, view_validation: viewValidation,
+        blocking_codes: [...new Set(blocking.map((f) => f.code))],
+        message: formatStrictBlockError(viewValidation, blocking),
+      };
+    }
     warnings.push(...viewFindingLines(viewValidation));
   }
   if (options.objectType === "replication-flows") {

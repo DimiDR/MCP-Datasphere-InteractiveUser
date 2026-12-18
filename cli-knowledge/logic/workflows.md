@@ -23,6 +23,10 @@ Open cited files from this skill’s `chapters/` and `appendices/` only.
 2. Prefer `objects <type> read` as template; else [appendices/E-object-definition-formats.md](appendices/E-object-definition-formats.md) / [examples/](examples/)
 3. Flags: `--help` or Grep appendix A
 4. Do not web-search for CSN shapes already covered by E/examples
+5. MCP quality loop: after create/update run `validate_view` (views) or `validate_analytic_model` (Analytic Models, with
+   `space_id`) and fix every finding; after deployment run `audit_model_data` (totals vs source, dimension fan-out,
+   `''` vs NULL, association key gaps/orphans, repeated helper measures). `DSP_VIEW_VALIDATION=strict` blocks definite
+   view/layout bugs before the write.
 
 ## D – Connection
 
