@@ -303,6 +303,23 @@ export function validateAnalyticModel(payload: unknown, options: { name?: string
       if (isMap(assoc)) pairs = parseOnCondition(assoc.on, step);
       else add("error", "AM_SOURCE_ASSOCIATION_MISSING", `${path}/associationContexts/0/associationSteps`, `Source '${sourceEntity}' has no association '${step}' for dimension '${key}'.`, `Add association '${step}' (target ${entity}) with @ObjectModel.foreignKey.association on the FK column to the source view, deploy it, then the model.`);
     }
+    if (sourceDef && step && !isMap(elementsOf(sourceDef)[step])) {
+      const fkColumns = new Set<string>();
+      for (const [, a] of Object.entries(attributes)) {
+        if (!isMap(a) || String(a.usedForDimensionSourceKey ?? "") !== key || !isMap(a.attributeMapping)) continue;
+        const target = a.attributeMapping[sourceKey];
+        if (isMap(target) && typeof target.key === "string") fkColumns.add(target.key);
+      }
+      if (typeof ds.text === "string") fkColumns.add(ds.text);
+      for (const p of pairs) fkColumns.add(p.local);
+      if (step.startsWith("_")) fkColumns.add(step.slice(1));
+      const candidates = sourceAssociationCandidates(sourceDef, step, entity, fkColumns);
+      if (candidates.length) {
+        add("warning", "AM_ASSOCIATION_NAME_MISMATCH", `${path}/associationContexts/0/associationSteps`,
+          `Dimension '${key}' references association '${step}', which does not exist on source '${sourceEntity}'. The source has ${candidates.map((c) => `'${c.name}' (target ${c.target ?? "?"}, on ${c.columns.join(", ") || "?"})`).join(", ")} on the same column/target. Association names are not derived as "_" + FK column; they must match the cds.Association element of the source exactly.`,
+          `Use associationSteps ["${candidates[0].name}"] and name the AM association '${candidates[0].name}${ASSOC_SEPARATOR}${key}' (also in @ObjectModel.foreignKey.association of the FK element).`);
+      }
+    }
     summary.on_pairs = pairs;
     // The AM association's on-condition names AM elements. UI-built models expose duplicated attributes such as
     // 'ChartOfAccounts_GLAccount' (duplicated: true) whose attributeMapping points to the fact column 'ChartOfAccounts';
@@ -367,11 +384,12 @@ export function validateAnalyticModel(payload: unknown, options: { name?: string
         add("error", "AM_DIMENSION_NO_KEY", `/sources/${entity}`, `Dimension view '${entity}' has no key element; the association cannot identify a dimension member.`, "Mark the key column(s) with key: true in the dimension view.");
       }
       if (keys.length > 1 && !rep) {
-        add("error", "AM_DIMENSION_REPRESENTATIVE_KEY_MISSING", `/sources/${entity}`, `Dimension view '${entity}' has a compound key (${keys.join(", ")}) but no representative key.`, `Add "@ObjectModel.representativeKey": {"=": "${keys[keys.length - 1]}"} (the key column that identifies the member within the other keys) to the dimension view and deploy it before the model.`);
+        add("error", "AM_DIMENSION_REPRESENTATIVE_KEY_MISSING", `/sources/${entity}`, `Dimension view '${entity}' has a compound key (${keys.join(", ")}) but no representative key.${Object.values(elementsOf(dimDef)).some((e) => isMap(e) && e["@ObjectModel.text.association"]) ? " Its text association cannot be used for member texts in the model, and the Data Builder shows a design-time warning at the view's Output node." : ""}`, `Add "@ObjectModel.representativeKey": {"=": "${keys[keys.length - 1]}"} (the key column that identifies the member within the other keys) to the dimension view and deploy it before the model.`);
       }
       if (rep && !keys.includes(rep)) {
         add("error", "AM_DIMENSION_REPRESENTATIVE_KEY_INVALID", `/sources/${entity}`, `Representative key '${rep}' of '${entity}' is not a key element (${keys.join(", ") || "no keys"}).`);
       }
+      if (!isTime) checkDimensionTexts(entity, dimDef, keys, rep, sources, add);
       if (pairs.length) {
         for (const k of keys) {
           if (!pairs.some((p) => p.remote === k)) {
@@ -429,5 +447,84 @@ export function validateAnalyticModel(payload: unknown, options: { name?: string
       }
     }
   }
+
+  // ── Fact associations not used by the model ───────────────────────────
+  for (const fsKey of Object.keys(factSources)) {
+    const entity = factEntity(fsKey);
+    const fact = entity && isMap(sources[entity]) ? sources[entity] : undefined;
+    if (!entity || !fact) continue;
+    const usedSteps = new Set<string>();
+    for (const ds of Object.values(dimensionSources)) {
+      const contexts = isMap(ds) && Array.isArray(ds.associationContexts) ? ds.associationContexts.filter(isMap) : [];
+      for (const c of contexts) {
+        const steps = Array.isArray(c.associationSteps) ? c.associationSteps : [];
+        if (String(c.sourceKey ?? "") === fsKey && typeof steps[0] === "string") usedSteps.add(steps[0].split(ASSOC_SEPARATOR)[0]);
+      }
+    }
+    const factElements = elementsOf(fact);
+    const fkAssociations = new Set(Object.values(factElements).map((e) => (isMap(e) ? refValue(e["@ObjectModel.foreignKey.association"]) : undefined)).filter((x): x is string => !!x));
+    const textAssociations = new Set(Object.values(factElements).map((e) => (isMap(e) ? refValue(e["@ObjectModel.text.association"]) : undefined)).filter((x): x is string => !!x));
+    for (const [name, e] of Object.entries(factElements)) {
+      if (!isMap(e) || e.type !== "cds.Association" || usedSteps.has(name) || textAssociations.has(name)) continue;
+      const target = typeof e.target === "string" ? e.target : undefined;
+      const targetDef = target && isMap(sources[target]) ? sources[target] : undefined;
+      const isTimeTarget = !!target?.startsWith(TIME_DIMENSION_PREFIX);
+      const isDimTarget = isTimeTarget || fkAssociations.has(name) || (targetDef !== undefined && enumValue(targetDef["@ObjectModel.modelingPattern"]) === "ANALYTICAL_DIMENSION");
+      if (!isDimTarget) continue;
+      const columns = parseOnCondition(e.on, name).map((p) => p.local);
+      add("warning", "AM_FACT_ASSOCIATION_UNUSED", `/sources/${entity}/elements/${name}`,
+        `Fact source '${entity}' has ${isTimeTarget ? "time dimension" : "dimension"} association '${name}' (target ${target ?? "?"}${columns.length ? `, on ${columns.join(", ")}` : ""}) that the analytic model does not use; its attributes, texts and hierarchies are not available in the model.`,
+        `If intended, ignore this warning. Otherwise add a dimensionSources entry with dataEntity '${target ?? "<target>"}' and associationSteps ["${name}"], the AM association '${name}${ASSOC_SEPARATOR}<key>' and a mapping attribute${columns.length ? ` on ${columns.join(", ")}` : ""} (usedForDimensionSourceKey, E.3.1/E.3.2).`);
+    }
+  }
   return finish();
+}
+
+/** Associations of a source (other than `step`) whose on-condition uses one of the FK columns or that point to the dimension. */
+function sourceAssociationCandidates(sourceDef: Map, step: string, entity: string, fkColumns: Set<string>): { name: string; target?: string; columns: string[] }[] {
+  const scored: { name: string; target?: string; columns: string[]; score: number }[] = [];
+  for (const [name, e] of Object.entries(elementsOf(sourceDef))) {
+    if (name === step || !isMap(e) || e.type !== "cds.Association") continue;
+    const columns = parseOnCondition(e.on, name).map((p) => p.local);
+    const columnMatch = columns.some((c) => fkColumns.has(c));
+    const targetMatch = e.target === entity;
+    if (!columnMatch && !targetMatch) continue;
+    scored.push({ name, target: typeof e.target === "string" ? e.target : undefined, columns, score: (columnMatch ? 2 : 0) + (targetMatch ? 1 : 0) });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  const best = scored[0]?.score;
+  return scored.filter((c) => c.score === best).map(({ score: _score, ...c }) => c);
+}
+
+/**
+ * Text associations of a dimension view: an association that looks like a text association but is not linked via
+ * @ObjectModel.text.association, or a compound-key dimension whose text sits on a key other than the representative key.
+ */
+function checkDimensionTexts(entity: string, dimDef: Map, keys: string[], rep: string | undefined, sources: SourceDefinitions, add: (severity: Severity, code: string, path: string, message: string, fix?: string) => void): void {
+  const elements = elementsOf(dimDef);
+  const linked = new globalThis.Map<string, string>(); // text association -> element carrying it
+  for (const [name, e] of Object.entries(elements)) {
+    const t = isMap(e) ? refValue(e["@ObjectModel.text.association"]) : undefined;
+    if (t) linked.set(t, name);
+  }
+  for (const [name, e] of Object.entries(elements)) {
+    if (!isMap(e) || e.type !== "cds.Association" || linked.has(name)) continue;
+    const target = typeof e.target === "string" ? e.target : "";
+    const targetDef = isMap(sources[target]) ? sources[target] : undefined;
+    const textLike = (targetDef && enumValue(targetDef["@ObjectModel.modelingPattern"]) === "LANGUAGE_DEPENDENT_TEXT") || /te?xt|txt/i.test(name) || /te?xt|txt/i.test(target);
+    if (!textLike) continue;
+    const keyForText = rep ?? keys[keys.length - 1] ?? "<key>";
+    add("warning", "AM_DIMENSION_TEXT_NOT_LINKED", `/sources/${entity}/elements/${name}`,
+      `Dimension '${entity}' has association '${name}' (target ${target || "?"}) that looks like a text association, but no element references it via @ObjectModel.text.association. The analytic model shows IDs without texts for this dimension.`,
+      `Add "@ObjectModel.text.association": {"=": "${name}"} to key '${keyForText}' of the dimension view (Semantic Type Text Association in the Data Builder), deploy it, then the model.`);
+  }
+  if (keys.length > 1 && rep) {
+    for (const [assoc, element] of linked) {
+      if (keys.includes(element) && element !== rep) {
+        add("warning", "AM_DIMENSION_TEXT_NOT_LINKED", `/sources/${entity}/elements/${element}`,
+          `Text association '${assoc}' of dimension '${entity}' is set on key '${element}', not on the representative key '${rep}'. The analytic model takes member texts from the representative key, so the dimension shows no texts.`,
+          `Move "@ObjectModel.text.association": {"=": "${assoc}"} to '${rep}' (or make '${element}' the representative key).`);
+      }
+    }
+  }
 }

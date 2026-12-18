@@ -165,3 +165,71 @@ test("on-condition parsing handles ∞ aliases, $projection and bare association
     [{ local: "A", remote: "K1" }, { local: "B", remote: "K2" }]);
   assert.deepEqual(parseOnCondition("nope", "_X"), []);
 });
+
+// ── Association names, unused associations, text associations ─────────────
+
+const assoc = (name, target, column, remote) => ({ type: "cds.Association", target, on: [{ ref: [column] }, "=", { ref: [name, remote] }] });
+/** Fact with real associations; the time association is named _PostingDay (not "_" + FK column). */
+function factWithAssociations(timeName = "_DAY", extra = {}) {
+  const s = sources();
+  Object.assign(s.FACT_J.elements, {
+    _CC: { ...assoc("_CC", "DIM_CC", "CostCenter", "CostCenter"), on: [{ ref: ["CostCenter"] }, "=", { ref: ["_CC", "CostCenter"] }, "and", { ref: ["ControllingArea"] }, "=", { ref: ["_CC", "ControllingArea"] }] },
+    [timeName]: assoc(timeName, "SAP.TIME.VIEW_DIMENSION_DAY", "PostingDate", "DATE_SQL"),
+    ...extra,
+  });
+  return s;
+}
+const warn = (r, code) => r.warnings.filter((w) => w.code === code);
+
+test("AM association names must match the fact view exactly (no implicit '_' + FK column)", () => {
+  const r = validateAnalyticModel(model(), { sources: factWithAssociations("_PostingDay") });
+  const w = warn(r, "AM_ASSOCIATION_NAME_MISMATCH");
+  assert.equal(w.length, 1);
+  assert.match(w[0].message, /'_DAY', which does not exist on source 'FACT_J'.*'_PostingDay' \(target SAP.TIME.VIEW_DIMENSION_DAY, on PostingDate\)/);
+  assert.match(w[0].fix, /associationSteps \["_PostingDay"\]/);
+  assert.deepEqual(warn(validateAnalyticModel(model(), { sources: factWithAssociations("_DAY") }), "AM_ASSOCIATION_NAME_MISMATCH"), []);
+  // Unrelated association on another column / target is not suggested.
+  const other = sources();
+  other.FACT_J.elements._Other = assoc("_Other", "DIM_OTHER", "Amount", "ID");
+  assert.deepEqual(warn(validateAnalyticModel(model(), { sources: other }), "AM_ASSOCIATION_NAME_MISMATCH"), []);
+});
+
+test("fact associations to dimensions / time dimensions that the AM does not use are warnings; others are ignored", () => {
+  const s = factWithAssociations("_DAY", {
+    GLAccount: { type: "cds.String", length: 10, "@ObjectModel.foreignKey.association": { "=": "_SemTagGLAccount" } },
+    _SemTagGLAccount: assoc("_SemTagGLAccount", "SALES_H_GLACCOUNT", "GLAccount", "GLAccount"),
+    _MonthDay: assoc("_MonthDay", "SAP.TIME.VIEW_DIMENSION_MONTH", "PostingDate", "CALMONTH"),
+    _Lookup: assoc("_Lookup", "SALES_R_LOOKUP", "CostCenter", "CostCenter"),
+  });
+  const r = validateAnalyticModel(model(), { sources: s });
+  const unused = warn(r, "AM_FACT_ASSOCIATION_UNUSED").map((w) => w.path).sort();
+  assert.deepEqual(unused, ["/sources/FACT_J/elements/_MonthDay", "/sources/FACT_J/elements/_SemTagGLAccount"]);
+  assert.match(warn(r, "AM_FACT_ASSOCIATION_UNUSED").find((w) => /_MonthDay/.test(w.path)).message, /time dimension association '_MonthDay'/);
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(warn(validateAnalyticModel(model(), { sources: factWithAssociations("_DAY") }), "AM_FACT_ASSOCIATION_UNUSED"), []);
+  assert.deepEqual(warn(validateAnalyticModel(model()), "AM_FACT_ASSOCIATION_UNUSED"), [], "no sources, no check");
+});
+
+test("dimension text associations must be linked via @ObjectModel.text.association on the representative key", () => {
+  const withText = (on) => {
+    const s = factWithAssociations("_DAY");
+    s.DIM_CC.elements._Text = assoc("_Text", "SALES_H_COSTCENTER_TEXT", "CostCenter", "CostCenter");
+    if (on) s.DIM_CC.elements[on]["@ObjectModel.text.association"] = { "=": "_Text" };
+    return s;
+  };
+  const notLinked = warn(validateAnalyticModel(model(), { sources: withText() }), "AM_DIMENSION_TEXT_NOT_LINKED");
+  assert.equal(notLinked.length, 1);
+  assert.match(notLinked[0].message, /'_Text'.*looks like a text association.*IDs without texts/);
+  assert.match(notLinked[0].fix, /key 'CostCenter'/);
+  assert.deepEqual(warn(validateAnalyticModel(model(), { sources: withText("CostCenter") }), "AM_DIMENSION_TEXT_NOT_LINKED"), []);
+  const wrongKey = warn(validateAnalyticModel(model(), { sources: withText("ControllingArea") }), "AM_DIMENSION_TEXT_NOT_LINKED");
+  assert.equal(wrongKey.length, 1);
+  assert.match(wrongKey[0].message, /on key 'ControllingArea', not on the representative key 'CostCenter'/);
+  const noRep = withText("CostCenter");
+  delete noRep.DIM_CC["@ObjectModel.representativeKey"];
+  const e = validateAnalyticModel(model(), { sources: noRep }).errors.find((x) => x.code === "AM_DIMENSION_REPRESENTATIVE_KEY_MISSING");
+  assert.match(e.message, /text association cannot be used/);
+  const plain = factWithAssociations("_DAY");
+  plain.DIM_CC.elements._Region = assoc("_Region", "SALES_H_REGION", "CostCenter", "CostCenter");
+  assert.deepEqual(warn(validateAnalyticModel(model(), { sources: plain }), "AM_DIMENSION_TEXT_NOT_LINKED"), [], "non-text associations are ignored");
+});

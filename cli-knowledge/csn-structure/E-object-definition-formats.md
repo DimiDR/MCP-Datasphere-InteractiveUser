@@ -254,6 +254,55 @@ entirely (empty canvas, no errors; logic still runs from `query`).
 
 **Verify:** query rows, never Deployed status alone — see [E.2.4](#e24-silently-empty-views-the-query-block-is-mandatory).
 
+### E.2.3b Dimension keys, associations and uiModel layout (checked by the MCP)
+
+The MCP checks these rules locally (`validate_view`, automatically on `objects views create/update` and in
+`update_object`). All findings are **warnings**; nothing is blocked.
+
+**Compound key dimensions.** A dimension (`@ObjectModel.modelingPattern` `ANALYTICAL_DIMENSION`,
+`@Analytics.dataCategory` `DIMENSION` or semantic usage Dimension) with two or more key columns needs both
+annotations, and a Graphical View carries the same values on the Output node of the `uiModel`
+(`representativeKey`, `compoundKeySequence`; element ids or names):
+
+```json
+"@ObjectModel.representativeKey": { "=": "CostCenter" },
+"@DataWarehouse.compoundKeySequence": [ { "=": "ControllingArea" }, { "=": "CostCenter" } ]
+```
+
+On the Output node (`sap.cdw.querybuilder.Output`) the Data Builder stores the representative key separately and
+lists **only the non-representative keys** (in CSN order) in `compoundKeySequence`, keyed by element id:
+
+```json
+"representativeKey": "<element id of CostCenter>",
+"compoundKeySequence": { "<element id of ControllingArea>": { "name": "ControllingArea" } }
+```
+
+With three keys A, B and representative key C the Output node lists A, B. The MCP treats this shape (and a full
+sequence including the representative key) as consistent; different columns or a different order are warned.
+
+Without a representative key the Data Builder shows a design-time warning at the Output node, and Analytic Models
+cannot use the dimension cleanly with its text association (texts come from the representative key; put
+`@ObjectModel.text.association` on that key). Codes: `VIEW_DIMENSION_REPRESENTATIVE_KEY_MISSING`/`_INVALID`,
+`VIEW_DIMENSION_COMPOUND_KEY_SEQUENCE_MISSING`/`_INVALID`, `VIEW_UI_REPRESENTATIVE_KEY_MISMATCH`,
+`VIEW_UI_COMPOUND_KEY_SEQUENCE_MISMATCH`.
+
+**NULL constants in association key columns.** If a union branch or projection sets a foreign key column of an
+association `on` condition to `{"val": null}`, the association never matches for those rows (dimension attributes and
+texts stay empty), although the view deploys. Map a real column or a valid key constant instead
+(`VIEW_ASSOCIATION_KEY_NULL_CONSTANT`).
+
+**Associations are not drawn on the canvas.** The Data Builder draws no boxes or lines for Graphical View
+associations (dimension nodes). They appear as the up-right arrow badge with a count (e.g. "↗ 3") at the Output node
+and in the Properties panel. Missing association boxes are **not** an error (info `VIEW_UI_ASSOCIATIONS_NOT_DRAWN`).
+
+**uiModel connector geometry.** `AssociationSymbol.points` (`"x1,y1 x2,y2 ..."`, inside the `uiModel` JSON string)
+must start at the right edge of the source symbol (`x + width`) and end at the left edge of the target. Widths:
+`EntitySymbol` ~160 px, `OutputSymbol` ~140 px, operator symbols (`JoinSymbol`, `UnionSymbol`, `RenameSymbol` =
+projection, `FilterSymbol`, `CalculatedSymbol`, `AggregationSymbol`) ~48-50 px and usually without a `width`
+property. Generators that always add `x + 160` start lines ~100 px right of operator nodes, so the canvas shows
+cut-off stub lines (`VIEW_UI_CONNECTOR_OFFSET`, start more than 40 px from the edge; `VIEW_UI_CONNECTOR_STUB`, line
+shorter than 20 px).
+
 ---
 
 ### E.2.4 Silently empty views: the `query` block is mandatory
@@ -622,6 +671,14 @@ silently answers with `COUNT`. `@Semantics.amount.currencyCode` is accepted and 
 
 Dimensions reach an AM through an **association on the fact view**, never through a join in
 the AM. Three pieces have to line up; miss one and the dimension silently does not appear.
+
+**Association names are exact.** `associationSteps`, the AM association `<assoc>∞<key>` and
+`@ObjectModel.foreignKey.association` use the name of the `cds.Association` element of the fact view exactly (e.g.
+`_PostingDay`, `_MonthDay`, `_SemTagGLAccount`). Never derive it as `"_" + <FK column>`; read the fact view first.
+`validate_analytic_model` (with sources) warns with `AM_ASSOCIATION_NAME_MISMATCH` and names the existing association,
+`AM_FACT_ASSOCIATION_UNUSED` for dimension/time associations of the fact that the model does not use, and
+`AM_DIMENSION_TEXT_NOT_LINKED` for text associations that are not linked via `@ObjectModel.text.association` on the
+(representative) key.
 
 **1. Fact view** — association element, foreign-key annotation, mixin, projection column.
 Note the `on` side: plain `["<FK>"]` in `elements`, but `["$projection","<FK>"]` in `mixin`.

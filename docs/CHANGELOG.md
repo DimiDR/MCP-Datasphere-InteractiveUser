@@ -7,6 +7,29 @@ The package version stayed at 1.3.0 during that period, so those entries are gro
 
 ## [Unreleased]
 
+### Added
+- **`validate_view`** (scope `read`, 62 tools): local design-time check of a view payload or a saved view. Warnings
+  only, never blocks. Checks Graphical View `uiModel` connector lines that start away from the source node or are
+  stubs (`VIEW_UI_CONNECTOR_OFFSET`, `VIEW_UI_CONNECTOR_STUB`; operator symbols are ~48 px wide, not 160), compound-key
+  dimensions without `@ObjectModel.representativeKey` / `@DataWarehouse.compoundKeySequence` or inconsistent with the
+  uiModel Output node (`VIEW_DIMENSION_*`, `VIEW_UI_*_MISMATCH`), and association foreign key columns set to
+  `{"val": null}` in a union branch or projection (`VIEW_ASSOCIATION_KEY_NULL_CONSTANT`). Info: Graphical View
+  associations are shown as a badge at the Output node, not as boxes on the canvas. The uiModel Output node stores
+  `representativeKey` separately and `compoundKeySequence` as only the non-representative keys keyed by element id;
+  this shape (and a full sequence) counts as consistent. A payload wrapped in an MCP read envelope (`object`) or a
+  CLI result envelope (`stdout` with JSON) is unwrapped (info `VIEW_PAYLOAD_UNWRAPPED`).
+- The view checks also run as warnings on `objects views create/update` through `datasphere_cli_run`
+  (`DSP_VIEW_VALIDATION=warn|off`, default `warn`) and in `update_object` for views (`view_validation`).
+- **`validate_analytic_model`** (with sources): `AM_ASSOCIATION_NAME_MISMATCH` when `associationSteps` names an
+  association that does not exist on the fact view but a differently named one on the same column/target does (names
+  are not `"_" + <FK column>`), `AM_FACT_ASSOCIATION_UNUSED` for dimension/time associations of the fact view the model
+  does not use, and `AM_DIMENSION_TEXT_NOT_LINKED` for text associations that are not linked on the (representative)
+  key. All three are warnings.
+
+### Documentation
+- `cli-knowledge` E.2.3b (dimension keys, NULL foreign keys, association badge, uiModel connector geometry), E.3.1
+  (exact association names) and `validated-findings.md`.
+
 ### Documentation
 - `docs/` restructured into product documentation: `README.md` (index), `getting-started.md`,
   `tool-reference.md`, `architecture.md`, `multi-user-operations.md`, `known-limitations.md`,

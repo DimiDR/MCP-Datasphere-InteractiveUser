@@ -304,6 +304,7 @@ These variables define the ceiling of the `.env` tenant. In `tenants.json` the m
 | `DSP_ALLOW_READ_OBJECT_PREFIXES` | empty | Independent prefixes for object reads, lists, catalog/search, metadata and queries. Write prefixes do not grant read access |
 | `DSP_PROTECTED_OBJECT_PREFIXES` | empty | Objects that are **never** created, updated, deleted or moved, e.g. models fixed by hand in the Data Builder. Checked against `--technical-name` and every name in a payload, including replication flow target tables |
 | `DSP_AM_VALIDATION` | `warn` | Local Analytic Model validation on `objects analytic-models create/update` through `datasphere_cli_run`: `warn` (findings in `warnings[]`), `block` (reject before the CLI runs) or `off`. `update_object` always validates unless `validate: false` |
+| `DSP_VIEW_VALIDATION` | `warn` | Local view checks (`validate_view`: uiModel connector geometry, compound/representative keys of dimensions, NULL foreign keys) on `objects views create/update` through `datasphere_cli_run`: `warn` (findings in `warnings[]`) or `off`. Never blocks; unknown values mean `warn` |
 | `DSP_MIN_DELTA_INTERVAL_SECONDS` | `3600` | Minimum replication flow delta interval (0–86400) for create/update and for start/resume. `0` disables the guard |
 | `DSP_ALLOWED_OBJECT_PREFIXES` | – | **Removed.** A non-empty value stops startup. Move the value to the read/write prefix variables |
 

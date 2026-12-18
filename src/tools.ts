@@ -36,7 +36,7 @@ import { cliCreateConnection, cliEditConnection, cliGetConnection, cliListConnec
 import { folderMovableTypes, objectTypes } from "./policy.js";
 import { readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
-import { objectDeployStatus, readObject, readObjectExport, updateObject, validateAnalyticModelRemote } from "./object-ops.js";
+import { objectDeployStatus, readObject, readObjectExport, updateObject, validateAnalyticModelRemote, validateViewRemote } from "./object-ops.js";
 import { buildTablePreviewView, validateCsvForTable } from "./object-tools.js";
 import { prepareObjectCopy, transformObjectTypes } from "./object-transform.js";
 import {
@@ -1099,7 +1099,7 @@ function registerTools(server: McpServer): void {
       confirm_overwrite: z.boolean().describe("Must be true: confirms the user asked to overwrite this object."),
       upsert: z.boolean().optional().describe("Create the object if it does not exist (default false = error)."),
       no_deploy: z.boolean().optional().describe("Save without deployment (--no-deploy)."),
-      validate: z.boolean().optional().describe("Analytic models: run validate_analytic_model checks before sending (default true)."),
+      validate: z.boolean().optional().describe("Analytic models: run validate_analytic_model checks before sending (default true, blocks on errors). Views: run validate_view checks (default true, warnings only, never blocks)."),
       allow_validation_errors: z.boolean().optional().describe("Send even if the analytic model validation reports errors (default false)."),
       folder: z.string().regex(/^Folder_[A-Z]{8}$/).optional().describe("Set _meta.dependencies.folderAssignment; the read-back shows whether SAP kept it."),
     },
@@ -1150,6 +1150,24 @@ function registerTools(server: McpServer): void {
     async ({ payload, space_id, technical_name, source_space_id, fetch_sources }) => {
       try {
         return text(await validateAnalyticModelRemote({ payload, spaceId: space_id, technicalName: technical_name, sourceSpaceId: source_space_id, fetchSources: fetch_sources }));
+      } catch (e) {
+        return err(e);
+      }
+    },
+  );
+
+  server.tool(
+    "validate_view",
+    "Design-time check of a view (SQL or Graphical) BEFORE create/update, or of a saved view. Warnings only, never blocks a write. Checks: Graphical View uiModel connector lines (AssociationSymbol) that start away from the source node's right edge or are stubs (EntitySymbol ~160 px, OutputSymbol ~140 px, Join/Union/Projection/Filter/Calculated/Aggregation symbols ~48 px; typical when a generator always adds x + 160); dimension views with a compound key need @ObjectModel.representativeKey and @DataWarehouse.compoundKeySequence, consistent with representativeKey/compoundKeySequence on the uiModel Output node; association foreign key columns set to the constant NULL in a union branch or projection (the association never matches there). Info: associations of Graphical Views are not drawn as boxes on the canvas (badge at the Output node) - not an error. " +
+    "Pass payload (JSON export incl. editorSettings) or space_id + technical_name (reads the saved view read-only). The same checks run automatically on objects views create/update (DSP_VIEW_VALIDATION=warn|off) and in update_object. Returns warnings/info with path and fix.",
+    {
+      payload: z.string().optional().describe("View JSON (definitions + optional editorSettings). Omit to read technical_name from space_id."),
+      space_id: z.string().min(1).optional(),
+      technical_name: z.string().min(1).optional().describe("View to read (and the main definition to check in the payload)."),
+    },
+    async ({ payload, space_id, technical_name }) => {
+      try {
+        return text(await validateViewRemote({ payload, spaceId: space_id, technicalName: technical_name }));
       } catch (e) {
         return err(e);
       }

@@ -327,3 +327,47 @@ test("failure hints: the outdated-CLI notice does not trigger the update hint on
   assert.ok(update.some((h) => /update only changes/.test(h)));
   assert.ok(cliFailureHints("Failed to update an object", "").some((h) => /update only changes/.test(h)));
 });
+
+// ── View checks (uiModel geometry, compound keys, NULL FK constants): warnings only ──
+
+const nullFkView = (name) => ({ definitions: { [name]: { kind: "entity",
+  elements: {
+    ID: { type: "cds.String", length: 10, key: true },
+    ProductID: { type: "cds.String", length: 18 },
+    _Product: { type: "cds.Association", target: "SALES_H_PRODUCT", on: [{ ref: ["ProductID"] }, "=", { ref: ["_Product", "ProductID"] }] },
+  },
+  query: { SELECT: { from: { ref: ["SALES_R_ORDERS"] }, columns: [{ ref: ["ID"] }, { val: null, as: "ProductID" }] } },
+} } });
+
+test("views create/update payloads get view check warnings before the CLI runs (never blocking, DSP_VIEW_VALIDATION=off)", () => {
+  const args = (p) => ["objects", "views", "create", "--space", "MY_SPACE", "--input", JSON.stringify(p)];
+  const r = objectPayloadPreChecks(args(nullFkView("V_A")), process.cwd(), undefined);
+  assert.ok(r.warnings.some((w) => /\[VIEW_ASSOCIATION_KEY_NULL_CONSTANT\]/.test(w)));
+  assert.ok(r.warnings.some((w) => /validate_view/.test(w)));
+  assert.deepEqual(objectPayloadPreChecks(args(view("V_A")), process.cwd(), undefined).warnings, []);
+  assert.deepEqual(objectPayloadPreChecks(["objects", "views", "create", "--space", "MY_SPACE", "--input", "{broken"], process.cwd(), undefined).warnings, []);
+  process.env.DSP_VIEW_VALIDATION = "off";
+  try {
+    assert.deepEqual(objectPayloadPreChecks(args(nullFkView("V_A")), process.cwd(), undefined).warnings, []);
+    process.env.DSP_VIEW_VALIDATION = "block";
+    assert.doesNotThrow(() => objectPayloadPreChecks(args(nullFkView("V_A")), process.cwd(), undefined), "unknown values mean warn, never block");
+  } finally { delete process.env.DSP_VIEW_VALIDATION; }
+});
+
+test("update_object runs the view checks as warnings and still saves; validate_view reads a saved view", async () => {
+  setState({ "views read V_A": { stdout: nullFkView("V_A") }, "views update V_A": { stdout: "Saved" } });
+  const r = await ops.updateObject({ ...base, payload: JSON.stringify(nullFkView("V_A")) });
+  assert.equal(r.ok, true);
+  assert.ok(actions().includes("views update V_A"));
+  assert.ok(r.warnings.some((w) => /VIEW_ASSOCIATION_KEY_NULL_CONSTANT/.test(w)));
+  assert.equal(r.view_validation.warning_count, 1);
+  setState({ "views read V_A": { stdout: nullFkView("V_A") } });
+  const v = await ops.validateViewRemote({ spaceId: "MY_SPACE", technicalName: "V_A" });
+  assert.equal(v.view, "V_A");
+  assert.deepEqual(v.warnings.map((w) => w.code), ["VIEW_ASSOCIATION_KEY_NULL_CONSTANT"]);
+  assert.deepEqual(actions(), ["views read V_A"]);
+  const p = await ops.validateViewRemote({ payload: JSON.stringify(view("V_B")) });
+  assert.deepEqual(p.warnings, []);
+  await assert.rejects(() => ops.validateViewRemote({ payload: "{x" }), /valid JSON/);
+  await assert.rejects(() => ops.validateViewRemote({}), /Pass payload/);
+});

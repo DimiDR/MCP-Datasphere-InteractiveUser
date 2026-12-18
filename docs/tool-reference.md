@@ -1,6 +1,6 @@
 # Tool reference
 
-Version 2.3.1 registers **61 tools**. This page lists every tool with its purpose, its parameters and a short example. Parameter names, types, limits and defaults are taken from the tool registrations in `src/tools.ts`, and scopes from `src/tool-policy.ts`.
+Version 2.3.1 registers **61 tools**; the unreleased version adds `validate_view` (**62 tools**). This page lists every tool with its purpose, its parameters and a short example. Parameter names, types, limits and defaults are taken from the tool registrations in `src/tools.ts`, and scopes from `src/tool-policy.ts`.
 
 Conventions:
 
@@ -15,7 +15,7 @@ Contents:
 1. [Session, tenants and cache](#1-session-tenants-and-cache)
 2. [Discovery and read](#2-discovery-and-read)
 3. [Create and update / upsert](#3-create-and-update--upsert)
-4. [Analytic models and pre-deploy validation](#4-analytic-models-and-pre-deploy-validation)
+4. [Analytic models, views and pre-deploy validation](#4-analytic-models-views-and-pre-deploy-validation)
 5. [Local tables, CSV and preview helpers](#5-local-tables-csv-and-preview-helpers)
 6. [Monitoring and diagnosis](#6-monitoring-and-diagnosis)
 7. [Connections](#7-connections)
@@ -273,6 +273,7 @@ Rules:
 - Create/update payloads (exactly one `--file-path` or `--input`) are parsed, checked against every safeguard and handed to the CLI as a private snapshot. All object names, including replication flow targets, must match the write prefixes and must not be protected.
 - `objects analytic-models create/update` payloads are validated locally (`DSP_AM_VALIDATION`). Replication flow targets flagged `isNew` produce a warning before the save and a `post_checks.replication_targets` result after it.
 - Graphical views without `editorSettings.uiModel` produce a warning (the Data Builder canvas stays empty).
+- `objects views create/update` payloads get the `validate_view` checks as warnings (`DSP_VIEW_VALIDATION=warn|off`, default `warn`; never blocks).
 - A missing required option of an extended command is rejected immediately instead of hanging on an interactive CLI prompt. If the CLI still prompts, it is stopped and the result contains `interactive_prompt`.
 - `login`, `logout`, `config` and `help` are always blocked.
 - Output is UTF-8 decoded, token-like values are redacted, and very large output is truncated (2,000,000 characters). CLI notices such as "Your local CLI installation is outdated" are moved to `cli_notices`.
@@ -297,7 +298,7 @@ Scope `write`. Changes an **existing** object non-interactively with `objects <t
 | `confirm_overwrite` | boolean | yes | – | Must be `true`. Confirms that the user asked to overwrite this object |
 | `upsert` | boolean | no | `false` | Create the object if it does not exist (otherwise: error, nothing changed) |
 | `no_deploy` | boolean | no | `false` | Save without deployment (`--no-deploy`) |
-| `validate` | boolean | no | `true` | Analytic models: run the `validate_analytic_model` checks first |
+| `validate` | boolean | no | `true` | Analytic models: run the `validate_analytic_model` checks first (blocks on errors). Views: run the `validate_view` checks (warnings in `warnings[]` and `view_validation`, never blocks) |
 | `allow_validation_errors` | boolean | no | `false` | Send even if the validation reports errors |
 | `folder` | `Folder_XXXXXXXX` | no | – | Sets `_meta.dependencies.folderAssignment`. The read-back shows whether SAP kept it. Without `folder` (and without `_meta` in the payload) the current folder assignment stays unchanged |
 
@@ -341,7 +342,7 @@ Scope `read`. Local, pure transformation of a previously read `local-tables` or 
 
 ---
 
-## 4. Analytic models and pre-deploy validation
+## 4. Analytic models, views and pre-deploy validation
 
 The CLI has no validate command, and it saves and deploys analytic models that the Data Builder later rejects. The MCP therefore validates them locally:
 
@@ -372,9 +373,39 @@ Checks (see [architecture.md](architecture.md#analytic-models) for the modeling 
 - Measures exist and are measures in the fact source; no column is mapped twice.
 - Dimension attributes, hierarchy levels and variables reference existing columns.
 - Lists auxiliary measures. They remain visible in the OData `$metadata`.
+- Association names: `associationSteps` must name the `cds.Association` of the fact view exactly (e.g. `_PostingDay`, not `"_" + <FK column>`). If the name does not exist but another association on the same column/target does, `AM_ASSOCIATION_NAME_MISMATCH` (warning) names it.
+- `AM_FACT_ASSOCIATION_UNUSED` (warning): the fact view has an association to a dimension (foreign key annotation or dimension target) or a generated time dimension that the model does not use.
+- `AM_DIMENSION_TEXT_NOT_LINKED` (warning): a dimension has a text-like association that no key references via `@ObjectModel.text.association`, or (compound key) the text association is not on the representative key.
 
 ```json
 { "space_id": "MY_SPACE", "technical_name": "Z_MCP_AM_SALES" }
+```
+
+### `validate_view`
+Scope `read`. Design-time check of a view payload (SQL or Graphical View) before create/update, or of a saved view. Read-only. All findings are **warnings** (or info) with JSON path and fix; they never block a write. The same checks run automatically on `objects views create/update` through `datasphere_cli_run` (`DSP_VIEW_VALIDATION=warn|off`) and in `update_object` for views.
+
+| Parameter | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `payload` | string (JSON) | no* | – | View JSON (`definitions` + optional `editorSettings`). A single MCP read envelope (`{"object": {...}}`) or CLI result envelope (`{"stdout": "<JSON>"}`) is unwrapped (info `VIEW_PAYLOAD_UNWRAPPED`) |
+| `space_id` | string | no* | – | Space to read the saved view from |
+| `technical_name` | string | no* | – | View to read when no payload is given; main definition of the payload |
+
+\* Pass `payload`, or `space_id` + `technical_name`.
+
+| Code | Check |
+|---|---|
+| `VIEW_UI_CONNECTOR_OFFSET` | A uiModel connector (`AssociationSymbol`) starts more than 40 px away from the right edge of its source symbol (EntitySymbol ~160 px, OutputSymbol ~140 px, Join/Union/Projection/Filter/Calculated/Aggregation ~48 px). Typical when a generator always adds `x + 160` |
+| `VIEW_UI_CONNECTOR_STUB` | A connector line is shorter than 20 px |
+| `VIEW_UI_MODEL_UNREADABLE` | `editorSettings.<view>.uiModel` is not valid JSON |
+| `VIEW_DIMENSION_REPRESENTATIVE_KEY_MISSING` / `_INVALID` | Dimension with a compound key has no (or a non-key) `@ObjectModel.representativeKey` |
+| `VIEW_DIMENSION_COMPOUND_KEY_SEQUENCE_MISSING` / `_INVALID` | `@DataWarehouse.compoundKeySequence` missing, not exactly the keys, or representative key not last |
+| `VIEW_UI_REPRESENTATIVE_KEY_MISMATCH` / `VIEW_UI_COMPOUND_KEY_SEQUENCE_MISMATCH` | Output node of the uiModel disagrees with the CSN. The Output node's `compoundKeySequence` normally lists only the non-representative keys (by element id); that, or the full CSN sequence, is consistent |
+| `VIEW_PAYLOAD` | No `definitions` found (also after unwrapping an `object` / `stdout` envelope); nothing was checked |
+| `VIEW_ASSOCIATION_KEY_NULL_CONSTANT` | A union branch or projection sets a foreign key column of an association to `{"val": null}`; the association finds no match there |
+| `VIEW_UI_ASSOCIATIONS_NOT_DRAWN` (info) | Graphical View associations are not drawn as boxes on the canvas; they appear as the up-right arrow badge at the Output node and in the Properties panel. Not an error |
+
+```json
+{ "space_id": "MY_SPACE", "technical_name": "SALES_H_PRODUCT" }
 ```
 
 ---

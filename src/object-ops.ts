@@ -5,6 +5,7 @@ import {
 } from "./policy.js";
 import { assertUpdateTarget } from "./object-safeguard.js";
 import { analyticModelSourceNames, validateAnalyticModel, type AnalyticModelValidation, type SourceDefinitions } from "./am-validate.js";
+import { validateView, viewFindingLines, type ViewValidation } from "./view-validate.js";
 import { compactObjectExport, deploymentInfo, interpretRepositoryStatus, replicationIsNewWarning, replicationTargets, summarizeObjectExport } from "./object-tools.js";
 
 /**
@@ -107,6 +108,19 @@ export async function validateAnalyticModelRemote(options: {
   }
   const { sources, errors } = await fetchAnalyticModelSources(payload, sourceSpace, options.technicalName);
   return { ...validateAnalyticModel(payload, { name: options.technicalName, sources }), source_read_errors: Object.keys(errors).length ? errors : undefined };
+}
+
+/** Local view checks (warnings only) for a payload or a saved view read with its editorSettings. Read-only. */
+export async function validateViewRemote(options: { payload?: string; spaceId?: string; technicalName?: string }): Promise<ViewValidation> {
+  let payload: unknown;
+  if (options.payload !== undefined) {
+    try { payload = JSON.parse(options.payload.replace(/^\uFEFF/, "")); } catch { throw new Error("payload must be valid JSON (the view export incl. editorSettings)."); }
+  } else {
+    if (!options.spaceId || !options.technicalName) throw new Error("Pass payload, or space_id and technical_name of a saved view.");
+    payload = await readObjectExport("views", options.spaceId, options.technicalName);
+    if (payload === undefined) throw new Error(`View '${options.technicalName}' was not found in Space '${options.spaceId}'.`);
+  }
+  return validateView(payload, { name: options.technicalName });
 }
 
 /** After a replication flow save: which target tables do not exist in the repository? */
@@ -257,6 +271,11 @@ export async function updateObject(options: {
       };
     }
   }
+  let viewValidation: ViewValidation | undefined;
+  if (options.objectType === "views" && options.validate !== false) {
+    viewValidation = validateView(payload, { name: options.technicalName });
+    warnings.push(...viewFindingLines(viewValidation));
+  }
   if (options.objectType === "replication-flows") {
     const w = replicationIsNewWarning(replicationTargets(payload));
     if (w) warnings.push(w);
@@ -294,6 +313,7 @@ export async function updateObject(options: {
     before: existing === undefined ? null : withStatus(statusBefore, deploymentInfo(existing)),
     after: after === undefined ? null : withStatus(statusAfter, deploymentInfo(after)),
     ...(validation ? { validation } : {}),
+    ...(viewValidation && (viewValidation.warning_count || viewValidation.info.length) ? { view_validation: viewValidation } : {}),
     ...(replication ? { replication_targets: replication } : {}),
     warnings: warnings.length ? warnings : undefined,
     note: "before/after.status is the repository status (Deployed, LocalChangesToDeploy = saved but not deployed). The CLI exposes no save/deploy timestamps for SQL views and local tables (dates_available: false). Read the object back (read_object) or query it to verify the change. Objects that consume this one (e.g. analytic models on a view) are not redeployed automatically.",

@@ -64,6 +64,7 @@ The default is read-only. Set the variables in `.env` or the process environment
 | `DSP_ALLOW_READ_OBJECT_PREFIXES` / `DSP_ALLOW_WRITE_OBJECT_PREFIXES` | empty | Optional case-sensitive object-name prefixes for reads and for create/update/delete; empty means no name restriction |
 | `DSP_PROTECTED_OBJECT_PREFIXES` | empty | Objects that are never created, updated, deleted or moved (e.g. models fixed by hand in the Data Builder) |
 | `DSP_AM_VALIDATION` | `warn` | Local Analytic Model validation on CLI create/update: `warn`, `block` or `off` |
+| `DSP_VIEW_VALIDATION` | `warn` | Local view checks (`validate_view`) on CLI views create/update: `warn` or `off`; never blocks |
 | `DSP_TRANSPORT` | `stdio` | `stdio` or `http-streamable` |
 
 Notes: `DSP_ALLOW_READ` (default `true`) switches reads. `DSP_ALLOWED_OBJECT_PREFIXES` was replaced by the separate read and write prefix variables; a non-empty old value stops startup. For multiple tenants, per-tenant policies live in `tenants.json` (e.g. `policy.allowExtendedCli`).
@@ -97,7 +98,7 @@ Full documentation index: [docs/README.md](docs/README.md).
 | Document | Topic |
 |---|---|
 | [docs/getting-started.md](docs/getting-started.md) | Installation, OAuth client, stdio and HTTP setup, client configuration, all environment variables |
-| [docs/tool-reference.md](docs/tool-reference.md) | All 61 tools with parameters, defaults and examples |
+| [docs/tool-reference.md](docs/tool-reference.md) | All 62 tools with parameters, defaults and examples |
 | [docs/architecture.md](docs/architecture.md) | Architecture, safeguard layers, CLI bridge, Datasphere modeling guide (CSN, views, analytic models, folders) |
 | [docs/multi-user-operations.md](docs/multi-user-operations.md) | Multi-user / multi-tenant server: IAS/OAuth clients, roles, vault, Docker (`Dockerfile`), BTP (`mta.yaml`, `manifest.yml`, `xs-security.json`), production checklist |
 | [docs/known-limitations.md](docs/known-limitations.md) | Known limitations and their status |

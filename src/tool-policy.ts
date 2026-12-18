@@ -51,6 +51,7 @@ export const TOOL_SCOPES: Readonly<Record<string, Scope>> = Object.freeze({
   prepare_object_copy: "read",
   read_object: "read",
   validate_analytic_model: "read",
+  validate_view: "read",
   get_object_deploy_status: "read",
   validate_csv_for_local_table: "read",
   prepare_table_preview_view: "read",
