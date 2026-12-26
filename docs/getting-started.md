@@ -159,7 +159,8 @@ The HTTP server is stateless Streamable HTTP (Express 5, Helmet) with these rout
 | `POST /multi/mcp` | Optional (`DSP_MULTI_ROUTE=true`): all tenants, mandatory `tenant` argument, read-only tools only |
 | `GET /connect`, `GET /callback` | Personal Datasphere login (only if a tenant is `per-user`) |
 | `GET /health` | Health check without authentication |
-| `GET /.well-known/oauth-protected-resource` | RFC 9728 metadata when OIDC and `DSP_PUBLIC_URL` are set |
+| `GET /.well-known/oauth-protected-resource` | RFC 9728 metadata when OIDC and `DSP_PUBLIC_URL` are set. `authorization_servers` is the OIDC issuer, or this server when `DSP_OAUTH_FACADE=true` |
+| `GET /.well-known/oauth-authorization-server` (alias `openid-configuration`), `POST /oauth/register`, `GET /oauth/authorize`, `GET /oauth/callback`, `POST /oauth/token` | Optional OAuth AS facade with Dynamic Client Registration (`DSP_OAUTH_FACADE=true`) |
 
 HTTP **refuses to start without client authentication**. Configure IAS/OIDC (`DSP_OIDC_ISSUER` + `DSP_OIDC_AUDIENCE`), API keys (`DSP_API_KEYS`), or both. Effective rights are always *tenant ceiling* ∧ *user role* ∧ *the user's own Datasphere authorizations*.
 
@@ -379,10 +380,18 @@ Cache keys always include the tenant and the user, so results filtered by Data A
 | `DSP_OIDC_SCOPE_CLAIM` | `scope` | Claim with direct scopes (XSUAA style) |
 | `DSP_OIDC_SCOPE_PREFIX` | empty | Prefix stripped from scopes, e.g. `<xsappname>.` |
 | `DSP_OIDC_DEFAULT_PROFILE` | none (403) | Profile for authenticated users without a mapped group |
-| `DSP_OIDC_VCAP_SERVICE` | – | BTP: take issuer and audience from the bound IAS service instance with this name |
+| `DSP_OIDC_VCAP_SERVICE` | – | BTP: take issuer and audience from the bound IAS (`identity`) or XSUAA service. An `xsuaa` binding also derives JWKS `<url>/token_keys`, issuer `<url>/oauth/token` and scope prefix `<xsappname>.` unless overridden |
 | `DSP_OIDC_ALLOW_INSECURE_ISSUER` | `false` | Allows a non-HTTPS issuer (tests only) |
 | `DSP_API_KEYS` | empty | `key:profile[:name],…`, keys of at least 32 characters `[A-Za-z0-9_-]` |
 | `DSP_API_KEYS_REF` | – | Same value as a secret reference (`env:`, `file:`, `vcap:`) |
+| `DSP_OAUTH_FACADE` | `false` | Advertise this server as an OAuth AS with DCR. Requires `DSP_PUBLIC_URL`, OIDC, upstream credentials and an encryption key |
+| `DSP_OAUTH_FACADE_UPSTREAM` | auto | `ias` or `xsuaa` (otherwise detected from VCAP / issuer URL) |
+| `DSP_OAUTH_UPSTREAM_CLIENT_ID` | VCAP `clientid` or `DSP_OIDC_AUDIENCE` | Confidential client used to talk to the upstream IdP |
+| `DSP_OAUTH_UPSTREAM_CLIENT_SECRET_REF` | VCAP `clientsecret` | Secret reference for the upstream client (`env:` / `file:` / `vcap:`) |
+| `DSP_OAUTH_UPSTREAM_AUTHORIZE_URL` / `_TOKEN_URL` / `_SCOPE` | IdP defaults | Optional upstream endpoint and scope overrides |
+| `DSP_OAUTH_FACADE_TOKEN_FIELD` | `access_token` | Upstream field mapped to `access_token` for MCP clients (`access_token` or `id_token`) |
+| `DSP_OAUTH_FACADE_KEY` / `_REF` | `DSP_VAULT_KEY` derive | 32-byte key for sealed DCR client IDs and authorize state |
+| `DSP_OAUTH_FACADE_LOOPBACK_ONLY` | `false` | Restrict DCR redirect URIs to loopback HTTP |
 
 ### Per-user identity and token vault (HTTP)
 

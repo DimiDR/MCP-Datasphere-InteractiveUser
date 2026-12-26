@@ -50,7 +50,7 @@ Main modules in `src/`:
 | `tools.ts`, `tool-runtime.ts`, `tool-policy.ts` | Tool registration (`createMcpServer()`), per-call context and audit, tool → scope matrix |
 | `context.ts`, `tenants.ts`, `tenant-registry.ts` | AsyncLocalStorage request context, `.env` tenant and `tenants.json` registry |
 | `auth/`, `server-config.ts`, `rate-limit.ts` | OIDC/API key verification, role profiles, HTTP server settings, rate limits |
-| `oauth.ts`, `oauth-code.ts`, `token-vault.ts` | Local login and token refresh, server-side per-user Authorization Code flow, AES-256-GCM vault |
+| `oauth.ts`, `oauth-code.ts`, `oauth-facade.ts`, `token-vault.ts` | Local login and token refresh, server-side per-user Authorization Code flow, optional OAuth AS facade with DCR, AES-256-GCM vault |
 | `catalog.ts`, `datasphere.ts`, `odata.ts` | Consumption catalog, analytical/relational OData, typed parameters, paging |
 | `monitoring.ts`, `connections.ts` | Tasks, replication flow, connections, certificates and SCIM REST APIs |
 | `cli.ts`, `cli-extended.ts`, `cli-cache.ts`, `policy.ts` | CLI discovery and spawn, approved command matrix, private CLI home, safeguards |

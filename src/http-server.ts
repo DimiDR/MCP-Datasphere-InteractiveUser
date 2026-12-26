@@ -50,12 +50,13 @@ export function createHttpApp(options: HttpAppOptions): express.Express {
   });
 
   if (resourceMetadataUrl && server.oidc) {
-    // RFC 9728: tells MCP clients which authorization server (IAS) issues tokens for this resource.
+    // RFC 9728: authorization server is the upstream OIDC issuer, or this server when the OAuth facade is on.
     const oidc = server.oidc;
+    const authorizationServers = server.oauthFacade && server.publicUrl ? [server.publicUrl] : [oidc.issuer];
     app.get(["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/{*path}"], (_req, res) => {
       res.json({
         resource: `${server.publicUrl}/mcp`,
-        authorization_servers: [oidc.issuer],
+        authorization_servers: authorizationServers,
         bearer_methods_supported: ["header"],
         scopes_supported: ["openid"],
       });

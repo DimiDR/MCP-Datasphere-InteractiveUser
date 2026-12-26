@@ -4,6 +4,7 @@ import { audit, configureAuditFromEnv } from "./audit.js";
 import { configureHttpWorkspace, sweepStaleCliDirs } from "./cli.js";
 import { config } from "./config.js";
 import { registerConnectRoutes, setupPerUserIdentity } from "./oauth-code.js";
+import { registerOAuthFacadeRoutes, setupOAuthFacade } from "./oauth-facade.js";
 import { createHttpApp, listen } from "./http-server.js";
 import { assertHttpAuthConfigured, parseServerConfig } from "./server-config.js";
 import { initTenantRegistry } from "./tenant-registry.js";
@@ -32,7 +33,19 @@ async function main() {
   assertHttpAuthConfigured(serverConfig);
   configureHttpWorkspace(serverConfig.workspace);
   const perUser = setupPerUserIdentity({ tenants: listTenants(), publicUrl: serverConfig.publicUrl, root: config.root });
-  const app = createHttpApp({ server: serverConfig, extraRoutes: perUser.enabled ? registerConnectRoutes : undefined });
+  const facade = setupOAuthFacade({
+    enabled: serverConfig.oauthFacade,
+    publicUrl: serverConfig.publicUrl,
+    oidcConfigured: Boolean(serverConfig.oidc),
+    root: config.root,
+  });
+  const app = createHttpApp({
+    server: serverConfig,
+    extraRoutes: (expressApp, helpers) => {
+      if (perUser.enabled) registerConnectRoutes(expressApp, helpers);
+      if (facade.enabled) registerOAuthFacadeRoutes(expressApp, helpers);
+    },
+  });
   const httpServer = await listen(app, serverConfig.host, serverConfig.port);
   audit({
     event: "server_start",
@@ -40,10 +53,11 @@ async function main() {
     transport: serverConfig.transport,
     address: `${serverConfig.host}:${serverConfig.port}`,
     tenants: listTenants().map((t) => ({ id: t.id, identity: t.identity })),
-    auth: { oidc: Boolean(serverConfig.oidc), apiKeys: serverConfig.apiKeys.length },
+    auth: { oidc: Boolean(serverConfig.oidc), apiKeys: serverConfig.apiKeys.length, oauthFacade: facade.enabled },
     perUserIdentity: perUser,
   });
-  console.error(`sap-datasphere-interactive-mcp ${SERVER_VERSION} listening on http://${serverConfig.host}:${serverConfig.port} (routes: /mcp, /t/<tenant>/mcp${serverConfig.multiRoute ? ", /multi/mcp" : ""}${perUser.enabled ? ", /connect, /callback" : ""}, /health)`);
+  const oauthRoutes = facade.enabled ? ", /oauth/*, /.well-known/oauth-authorization-server" : "";
+  console.error(`sap-datasphere-interactive-mcp ${SERVER_VERSION} listening on http://${serverConfig.host}:${serverConfig.port} (routes: /mcp, /t/<tenant>/mcp${serverConfig.multiRoute ? ", /multi/mcp" : ""}${perUser.enabled ? ", /connect, /callback" : ""}${oauthRoutes}, /health)`);
   const shutdown = () => {
     httpServer.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 10_000).unref();

@@ -8,6 +8,7 @@ The package version stayed at 1.3.0 during that period, so those entries are gro
 ## [Unreleased]
 
 ### Added
+- **OAuth Authorization Server facade with Dynamic Client Registration** (`DSP_OAUTH_FACADE=true`, default off): HTTP MCP clients that only know the MCP URL can discover this server, register via RFC 7591, and complete authorization_code + PKCE. The facade proxies IAS or XSUAA, stores short-lived opaque authorization codes in process memory, and returns the upstream token. XSUAA VCAP bindings auto-derive OIDC issuer, JWKS URI and scope prefix.
 - **`audit_model_data`** (scope `read`, 63 tools): read-only data audit of a deployed Analytic Model or consumption
   view. Reconciles measure totals with the source view (`AUDIT_SOURCE_TOTAL_MISMATCH`, diff and %), checks dimension
   fan-out / double counting (`AUDIT_DIMENSION_FANOUT`), `''` vs `NULL` members (`AUDIT_EMPTY_VS_NULL_SPLIT`),
