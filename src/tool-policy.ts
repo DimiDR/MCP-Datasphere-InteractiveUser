@@ -49,6 +49,13 @@ export const TOOL_SCOPES: Readonly<Record<string, Scope>> = Object.freeze({
   list_table_names: "read",
   list_folders: "read",
   prepare_object_copy: "read",
+  read_object: "read",
+  validate_analytic_model: "read",
+  validate_view: "read",
+  audit_model_data: "read",
+  get_object_deploy_status: "read",
+  validate_csv_for_local_table: "read",
+  prepare_table_preview_view: "read",
   datasphere_cli_status: "read",
   cli_list_connections: "read",
   cli_get_connection: "read",
@@ -71,6 +78,7 @@ export const TOOL_SCOPES: Readonly<Record<string, Scope>> = Object.freeze({
   // Repository writes
   create_folder: "write",
   move_objects_to_folder: "write",
+  update_object: "write",
 });
 
 export function toolScope(name: string): Scope {

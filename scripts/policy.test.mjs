@@ -61,7 +61,8 @@ test("replication flow create/update checks flow and nested write targets, not s
   };
   const raw = (value) => JSON.stringify({ replicationflows: { ABZ_RF: value } });
   for (const action of ["create", "update"]) {
-    const args = authorizeCli(restricted, ["objects", "replication-flows", action, "--space", "DEV", "--input", raw(flow)]);
+    const name = action === "update" ? ["--technical-name", "ABZ_RF"] : [];
+    const args = authorizeCli(restricted, ["objects", "replication-flows", action, "--space", "DEV", "--input", raw(flow), ...name]);
     assert.deepEqual(JSON.parse(checkedObjectPayload(restricted, args, process.cwd())), JSON.parse(raw(flow)));
     assert.throws(() => authorizeCli(parsePolicy({}), args), /write disabled/);
     assert.throws(() => authorizeCli(restricted, [...args.slice(0, 4), "PROD", ...args.slice(5)]), /DSP_ALLOWED_WRITE_SPACES/);
@@ -82,18 +83,23 @@ test("file and inline payloads are checked and the validated snapshot is preserv
   try {
     const valid = JSON.stringify({ definitions: { ABZ_A: {} } });
     writeFileSync(path, valid);
-    const fileArgs = authorizeCli(restricted, command("update", "--space=DEV", "--file-path=object.json"));
+    const fileArgs = authorizeCli(restricted, command("update", "--space=DEV", "--technical-name", "ABZ_A", "--file-path=object.json"));
     const snapshot = checkedObjectPayload(restricted, fileArgs, cwd);
     writeFileSync(path, JSON.stringify({ definitions: { PROTECTED: {} } }));
     assert.deepEqual(JSON.parse(snapshot), JSON.parse(valid));
     assert.throws(() => checkedObjectPayload(restricted, fileArgs, cwd));
-    assert.deepEqual(snapshotArgs(fileArgs, "checked.json"), command("update", "--space", "DEV", "--file-path", "checked.json"));
+    assert.deepEqual(snapshotArgs(fileArgs, "checked.json"), command("update", "--space", "DEV", "--technical-name", "ABZ_A", "--file-path", "checked.json"));
     const inline = authorizeCli(restricted, command("create", "--space", "TEST", "--input", valid));
     assert.equal(checkedObjectPayload(restricted, inline, cwd), valid);
     assert.deepEqual(snapshotArgs(inline, "checked.json"), command("create", "--space", "TEST", "--file-path", "checked.json"));
     assert.throws(() => checkedObjectPayload(restricted, [...fileArgs, "--input", valid], cwd));
     assert.throws(() => checkedObjectPayload(restricted, command("update", "--space", "DEV"), cwd));
-    assert.equal(checkedObjectPayload(enabled, fileArgs, cwd), undefined);
+    // update is always snapshotted and must define the --technical-name object (file now defines PROTECTED).
+    assert.throws(() => checkedObjectPayload(enabled, fileArgs, cwd), /not defined in the payload root/);
+    writeFileSync(path, valid);
+    assert.deepEqual(JSON.parse(checkedObjectPayload(enabled, fileArgs, cwd)), JSON.parse(valid));
+    const createArgs = authorizeCli(enabled, command("create", "--space", "DEV", "--file-path", "object.json"));
+    assert.equal(checkedObjectPayload(enabled, createArgs, cwd), undefined);
   } finally {
     unlinkSync(path);
     rmdirSync(cwd);
@@ -124,9 +130,10 @@ test("malformed configuration fails closed", () => {
 test("read works across spaces; write and delete require exact allowed space", () => {
   for (const action of ["list", "read"]) authorizeCli(enabled, command(action, "--space", "PROD"));
   for (const action of ["create", "update", "delete"]) {
-    authorizeCli(enabled, command(action, "--space", "DEV"));
-    authorizeCli(enabled, command(action, "--space=TEST"));
-    authorizeCli(enabled, command(action, "-y", "DEV"));
+    const name = action === "update" ? ["--technical-name", "V"] : [];
+    authorizeCli(enabled, command(action, "--space", "DEV", ...name));
+    authorizeCli(enabled, command(action, "--space=TEST", ...name));
+    authorizeCli(enabled, command(action, "-y", "DEV", ...name));
     for (const space of ["PROD", "dev", "DEV,PROD", "*"]) {
       assert.throws(() => authorizeCli(enabled, command(action, "--space", space)));
     }

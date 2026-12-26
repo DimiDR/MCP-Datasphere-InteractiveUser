@@ -48,10 +48,11 @@ test("minimum is configurable and malformed values fail closed", () => {
 test("replication flow create/update is checked even without write name prefixes", () => {
   const policy = parsePolicy({ DSP_ALLOW_WRITE: "true", DSP_ALLOWED_WRITE_SPACES: "DEV" });
   for (const action of ["create", "update"]) {
-    const bad = authorizeCli(policy, ["objects", "replication-flows", action, "--space", "DEV", "--input", JSON.stringify(flow([task({ deltaCheckInterval: 0 })]))]);
+    const name = action === "update" ? ["--technical-name", "RF_TEST"] : [];
+    const bad = authorizeCli(policy, ["objects", "replication-flows", action, "--space", "DEV", ...name, "--input", JSON.stringify(flow([task({ deltaCheckInterval: 0 })]))]);
     assert.throws(() => checkedObjectPayload(policy, bad, process.cwd()), /delta interval too short/);
     const good = flow([task({ deltaCheckInterval: 3600 })]);
-    const args = authorizeCli(policy, ["objects", "replication-flows", action, "--space", "DEV", "--input", JSON.stringify(good)]);
+    const args = authorizeCli(policy, ["objects", "replication-flows", action, "--space", "DEV", ...name, "--input", JSON.stringify(good)]);
     assert.deepEqual(JSON.parse(checkedObjectPayload(policy, args, process.cwd())), good);
   }
   // Other object types without prefixes are untouched (no snapshot).

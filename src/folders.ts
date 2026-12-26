@@ -1,5 +1,5 @@
 import { datasphereCliRun, parseCliJson, type CliRunResult } from "./cli.js";
-import { assertOperation, FOLDER_NAME, folderMovableTypes } from "./policy.js";
+import { assertNotProtected, assertObjectName, assertOperation, FOLDER_NAME, folderMovableTypes } from "./policy.js";
 import { currentPolicy } from "./context.js";
 
 /**
@@ -11,6 +11,11 @@ export type MovableType = (typeof folderMovableTypes)[number];
 export type Folder = { technical_name: string; business_name: string | null; folder_path: string | null };
 
 const PAGE = 200;
+
+/** Analytic models, fact models etc. have no CLI move-to-folder (discovery 2026.24). */
+export const NO_MOVE_HINT = "object not found in any type that supports move-to-folder. Analytic models, fact models and other types without a CLI move: " +
+  "put _meta.dependencies.folderAssignment = \"Folder_XXXXXXXX\" into definitions.<name> of the create payload (applied on create, read-back verified 13.12.2026), " +
+  "or call update_object with folder (the read-back reports whether SAP kept the assignment; on update SAP may discard it). Otherwise move it in the Data Builder.";
 
 function rows(result: CliRunResult, what: string): unknown[] {
   if (!result.ok || result.truncated || result.timed_out) {
@@ -143,7 +148,14 @@ export async function moveObjectsToFolder(options: {
   folder?: string | null;
   objects: { technical_name: string; type?: MovableType }[];
 }): Promise<Record<string, unknown>> {
-  assertOperation(currentPolicy(), "write", options.spaceId);
+  const policy = currentPolicy();
+  assertOperation(policy, "write", options.spaceId);
+  // Fail fast before any CLI call (also read-only folder/type lookups): name prefixes and protected objects.
+  for (const obj of options.objects) {
+    if (FOLDER_NAME.test(obj.technical_name) && (obj.type === undefined || obj.type === "folders")) continue;
+    assertObjectName(policy, obj.technical_name);
+    assertNotProtected(policy, obj.technical_name, "move");
+  }
   const folder = options.folder || undefined;
   if (folder !== undefined) {
     if (!FOLDER_NAME.test(folder)) throw new Error("folder must be a folder technical name (Folder_XXXXXXXX). Use list_folders or create_folder.");
@@ -154,7 +166,7 @@ export async function moveObjectsToFolder(options: {
   for (const obj of options.objects) {
     const type = obj.type ?? await detectType(options.spaceId, obj.technical_name);
     if (!type) {
-      results.push({ technical_name: obj.technical_name, ok: false, error: "object not found in any type that supports move-to-folder" });
+      results.push({ technical_name: obj.technical_name, ok: false, error: NO_MOVE_HINT });
       continue;
     }
     try {

@@ -34,6 +34,10 @@ whether a shape needs a UI harvest.
 | `{"val":":P"}` as parameter | Deploy OK, read **HTTP 500** | Use `param:true` or bare `":P"` ([E.2.7](appendices/E-object-definition-formats.md#e27-input-parameters--validated)) |
 | `folderAssignment` via CLI | Written then **silently dropped** (`_meta: null`) | Folders are UI-only ([ch. 7](chapters/07-modeling-objects.md)) |
 | Wrong AM `on` / fan-out join | Measures **inflate**; deploy still green | Query measures before/after; verify totals |
+| FK column `{"val": null}` in a union branch | Deployed; association returns **no match** for that branch | Map a real column ([E.2.3b](appendices/E-object-definition-formats.md#e23b-dimension-keys-associations-and-uimodel-layout-checked-by-the-mcp)); MCP warns `VIEW_ASSOCIATION_KEY_NULL_CONSTANT` |
+| Compound-key dimension without `representativeKey` / `compoundKeySequence` | Design-time warning at Output; AM cannot use texts cleanly | Set both in CSN and on the uiModel Output node ([E.2.3b](appendices/E-object-definition-formats.md#e23b-dimension-keys-associations-and-uimodel-layout-checked-by-the-mcp)) |
+| Generated uiModel lines at `x + 160` for operator nodes | Stub/cut-off connector lines on the canvas | Operator symbols are ~48 px wide; MCP warns `VIEW_UI_CONNECTOR_OFFSET`/`_STUB` |
+| Graphical View associations "missing" on canvas | No boxes/lines for dimension associations | Expected: shown as up-right arrow badge at the Output node and in Properties; not an error |
 
 ## Root keys (not `definitions`)
 
@@ -63,6 +67,7 @@ Scoped subcommands use **`read`**, not `list` (`scoped-roles users read`, `scope
 ## Analytic Model
 
 - Dimensions via fact-view associations; AM name `<assoc>∞<sourceKey>` (U+221E); decode CLI as UTF-8.
+- `associationSteps` = exact `cds.Association` name of the fact view (e.g. `_PostingDay`), never `"_" + <FK column>`; MCP warns `AM_ASSOCIATION_NAME_MISMATCH`, `AM_FACT_ASSOCIATION_UNUSED`, `AM_DIMENSION_TEXT_NOT_LINKED`.
 - Removing a fact column still referenced by the AM → **422 `NOT_MODIFY_IN_USE`** — deploy **AM first**, then the view ([E.3.1](appendices/E-object-definition-formats.md#e31-dimension-sources--validated)).
 - Restricted Measure: `formula` / `formulaRaw`, CDS `RESTRICTION`
 - Filter Variable: `StoryFilter`

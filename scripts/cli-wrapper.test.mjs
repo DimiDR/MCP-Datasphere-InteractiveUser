@@ -64,7 +64,8 @@ test("logical-tables and packages follow the object policy", () => {
     authorizeCli(readOnly, ["objects", type, "read", "--space", "PROD", "--technical-name", "X"]);
     assert.throws(() => authorizeCli(readOnly, ["objects", type, "create", "--space", "DEV", "--file-path", "x.json"]), /write disabled/);
     authorizeCli(writer, ["objects", type, "create", "--space", "DEV", "--file-path", "x.json"]);
-    authorizeCli(writer, ["objects", type, "update", "--space", "DEV", "--file-path", "x.json"]);
+    authorizeCli(writer, ["objects", type, "update", "--space", "DEV", "--technical-name", "ABZ_A", "--file-path", "x.json"]);
+    assert.throws(() => authorizeCli(writer, ["objects", type, "update", "--space", "DEV", "--file-path", "x.json"]), /requires --technical-name/);
     assert.throws(() => authorizeCli(writer, ["objects", type, "create", "--space", "PROD", "--file-path", "x.json"]), /DSP_ALLOWED_WRITE_SPACES/);
     assert.throws(() => authorizeCli(writer, ["objects", type, "delete", "--space", "DEV", "--technical-name", "ABZ_A"]), /delete disabled/);
     authorizeCli(deleter, ["objects", type, "delete", "--space", "DEV", "--technical-name", "ABZ_A"]);
@@ -84,7 +85,7 @@ test("--delete-anyway is accepted only for delete and only when delete is allowe
   assert.throws(() => authorizeCli(deleter, [...del.slice(0, 7), "--delete-anyway=true"]), /unsupported option/);
   assert.throws(() => authorizeCli(deleter, [...del.slice(0, 7), "-D"]), /unsupported option/);
   assert.throws(() => authorizeCli(deleter, [...del, "--delete-anyway"]), /duplicate/);
-  assert.throws(() => authorizeCli(deleter, ["objects", "views", "update", "--space", "DEV", "--file-path", "v.json", "--delete-anyway"]), /unsupported option/);
+  assert.throws(() => authorizeCli(deleter, ["objects", "views", "update", "--space", "DEV", "--technical-name", "V", "--file-path", "v.json", "--delete-anyway"]), /unsupported option/);
   assert.throws(() => authorizeCli(deleter, ["objects", "views", "read", "--space", "DEV", "--technical-name", "V", "--delete-anyway"]), /unsupported option/);
   assert.throws(() => authorizeCli(deleter, ["spaces", "connections", "delete", "--space", "DEV", "--name", "C", "--delete-anyway"]), /not approved/);
 });

@@ -26,3 +26,4 @@ EnvFiles/
 
 # Local BTP / CF deployment scratch (env-specific manifests, secrets, overrides)
 /local-btp/
+test-scenarios/
